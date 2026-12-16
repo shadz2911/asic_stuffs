@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parent.parent
 TIMEOUT_SECONDS = 300
 
 # Skips the slow every-byte tests. No parentheses or pipes: this goes through a shell.
-TEST_FILTER = "[xsi][.]test_[^e]"
+TEST_FILTER = "[xsiv][.]test_[^e]"
 
 # name, file, original text, buggy text
 BUGS = [
@@ -73,6 +73,15 @@ BUGS = [
     ("autopull doesn't stall when empty", "pio_sm.v", "\n    || (ap_needed && tx_empty)", ""),
     ("autopull keeps the old count", "pio_sm.v", "wire [5:0] cnt_now = ap_refill ? 6'd0 : osr_shift_count;", "wire [5:0] cnt_now = osr_shift_count;"),
     ("autopull ignores the threshold", "pio_sm.v", "(instr_data[15:13]==3'b011)&&osr_empty;", "(instr_data[15:13]==3'b011)&&(osr_shift_count >= 6'd32);"),
+    ("MOV: invert ignored", "pio_sm.v", "2'b01: mov_val = ~mov_src;", "2'b01: mov_val = mov_src;"),
+    ("MOV: bit-reverse doesn't reverse", "pio_sm.v", "mov_val[mb] = mov_src[31 - mb];", "mov_val[mb] = mov_src[mb];"),
+    ("MOV: ISR count not reset", "pio_sm.v", "isr <= mov_val; isr_shift_count <= 6'd0;", "isr <= mov_val;"),
+    ("MOV: OSR count not reset", "pio_sm.v", "osr <= mov_val; osr_shift_count <= 6'd0;", "osr <= mov_val;"),
+    ("MOV: PC destination ignored", "pio_sm.v", "is_mov && (instr_data[7:5] == 3'b101) ? mov_val[4:0] :", "1'b0 ? mov_val[4:0] :"),
+    ("MOV: STATUS comparison off by one", "pio_sm.v", "({1'b0, status_fifo_level} < status_n)", "({1'b0, status_fifo_level} <= status_n)"),
+    ("MOV: STATUS always uses TX", "pio_sm.v", "status_sel ? rx_fifo_level : tx_fifo_level", "tx_fifo_level"),
+    ("MOV: PINS source ignores in_base", "pio_sm.v", "view_pin = in_base + vb[4:0];", "view_pin = vb[4:0];"),
+    ("MOV: EXEC never runs", "pio_sm.v", "out_exec  <= 1'b1;", "out_exec  <= 1'b0;"),
 ]
 
 
