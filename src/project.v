@@ -74,6 +74,8 @@ module tt_um_shadz2911_pio #(
   wire [7:0]  sm0_pindirs_init, sm1_pindirs_init;
   wire [15:0] sm0_instr_forced, sm1_instr_forced;
   wire        sm0_instr_exec, sm1_instr_exec;
+  wire [31:0] sm0_helper_ctrl, sm1_helper_ctrl, sm0_crc_poly, sm1_crc_poly;
+  wire [5:0]  sm0_crc_width, sm1_crc_width;
 
   sync2 #(.WIDTH(8)) sync_pin_ins (
     .clk(clk),
@@ -136,6 +138,9 @@ module tt_um_shadz2911_pio #(
       .sm0_pindirs_init(sm0_pindirs_init),
       .sm0_instr    (sm0_instr_forced),
       .sm0_instr_exec(sm0_instr_exec),
+      .sm0_helper_ctrl(sm0_helper_ctrl),
+      .sm0_crc_width(sm0_crc_width),
+      .sm0_crc_poly (sm0_crc_poly),
       .sm1_clkdiv   (sm1_clkdiv),
       .sm1_execctrl (sm1_execctrl),
       .sm1_shiftctrl(sm1_shiftctrl),
@@ -144,7 +149,10 @@ module tt_um_shadz2911_pio #(
       .sm1_pins_init(sm1_pins_init),
       .sm1_pindirs_init(sm1_pindirs_init),
       .sm1_instr    (sm1_instr_forced),
-      .sm1_instr_exec(sm1_instr_exec)
+      .sm1_instr_exec(sm1_instr_exec),
+      .sm1_helper_ctrl(sm1_helper_ctrl),
+      .sm1_crc_width(sm1_crc_width),
+      .sm1_crc_poly (sm1_crc_poly)
   );
 
   instr_mem #(
@@ -195,6 +203,9 @@ module tt_um_shadz2911_pio #(
       .start_pc  (sm0_start_pc),
       .pins_init (sm0_pins_init),
       .pindirs_init(sm0_pindirs_init),
+      .helper_ctrl(sm0_helper_ctrl),
+      .crc_width (sm0_crc_width),
+      .crc_poly  (sm0_crc_poly),
       .instr_addr(sm0_instr_addr),
       .instr_mem (sm0_instr_data),
       .instr_forced(sm0_instr_forced),
@@ -251,6 +262,9 @@ module tt_um_shadz2911_pio #(
       .start_pc  (sm1_start_pc),
       .pins_init (sm1_pins_init),
       .pindirs_init(sm1_pindirs_init),
+      .helper_ctrl(sm1_helper_ctrl),
+      .crc_width (sm1_crc_width),
+      .crc_poly  (sm1_crc_poly),
       .instr_addr(sm1_instr_addr),
       .instr_mem (sm1_instr_data),
       .instr_forced(sm1_instr_forced),

@@ -27,6 +27,15 @@ project:
     - "host_regs.v"
     - "irq_flags.v"
     - "pin_mux.v"
+    - "helper_chain.v"
+    - "bit_counter.v"
+    - "bit_stuffer.v"
+    - "bit_unstuffer.v"
+    - "nrzi_encoder.v"
+    - "nrzi_decoder.v"
+    - "line_driver.v"
+    - "line_receiver.v"
+    - "crc_engine.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).

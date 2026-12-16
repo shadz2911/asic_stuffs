@@ -42,6 +42,11 @@ module pio_sm (
     input  wire [7:0]  pins_init,
     input  wire [7:0]  pindirs_init,  // pin directions while disabled (1 = output)
 
+    // Protocol helpers (helper_chain.v): HELPERCTRL and the CRC registers
+    input  wire [31:0] helper_ctrl,
+    input  wire [5:0]  crc_width,
+    input  wire [31:0] crc_poly,
+
     // Instruction fetch
     output wire [4:0]  instr_addr,   // = pc
     input  wire [15:0] instr_mem,
@@ -92,6 +97,20 @@ module pio_sm (
   wire [2:0]  status_fifo_level = status_sel ? rx_fifo_level : tx_fifo_level;
   wire        status_condition  = ({1'b0, status_fifo_level} < status_n);
   wire [31:0] status_value      = status_condition ? 32'hFFFF_FFFF : 32'h0000_0000;
+
+  // HELPERCTRL (not an RP2040 register): the protocol helper chain
+  wire        helper_en       = helper_ctrl[0];
+  wire        nrzi_en         = helper_ctrl[1];
+  wire        helper_low_speed = helper_ctrl[2];
+  wire [2:0]  stuff_count     = helper_ctrl[5:3];   // 0 = no stuffing
+  wire        stuff_both      = helper_ctrl[6];
+  wire [2:0]  dp_pin          = helper_ctrl[10:8];  // D+; D- is the next pin up
+  wire [15:0] bit_period      = helper_ctrl[31:16];
+
+  // Pins as the SM reads them: real pins 0-7, helper pins 8-12, the rest read 0
+  wire [4:0]  helper_rd;
+  wire [31:0] helper_crc;
+  wire [31:0] all_pins = {19'd0, helper_en ? helper_rd : 5'd0, pins_in};
 
 
   // SMx_SHIFTCTRL (see 3.5.4 Autopush and Autopull, 3.4.4 IN, 3.4.5 OUT)
@@ -215,9 +234,9 @@ module pio_sm (
     to_wait = 1'b0;
     wait_sum = in_base + instr_data[4:0];
     case (instr_data[6:5])
-      // pins 8+ don't exist and read as 0
-      2'b00: to_wait = ((instr_data[4:3] != 2'b00) ? 1'b0 : pins_in[instr_data[2:0]]) != instr_data[7];
-      2'b01: to_wait = ((wait_sum[4:3] != 2'b00)   ? 1'b0 : pins_in[wait_sum[2:0]])   != instr_data[7];
+      // pins 8-12 are the helper pins; 13+ read as 0
+      2'b00: to_wait = all_pins[instr_data[4:0]] != instr_data[7];
+      2'b01: to_wait = all_pins[wait_sum]        != instr_data[7];
       2'b10: to_wait = rdata_irq != instr_data[7];
       default: ;
     endcase
@@ -245,8 +264,8 @@ module pio_sm (
   wire [5:0] cnt_now = ap_refill ? 6'd0 : osr_shift_count; // resets shift count if ap is to be refilled
 
 
-  // Stall handling
-  wire stall = (is_pull && instr_data[5] && tx_empty && !pull_skip)
+  // Stall handling (the helper chain adds one more term further down)
+  wire stall_base = (is_pull && instr_data[5] && tx_empty && !pull_skip)
     || (is_push && instr_data[5] && rx_full && !push_skip)
     || ((instr_data[15:13] == 3'b001) && to_wait)
     || (to_auto && (instr_data[15:13] == 3'b010) && rx_full)
@@ -272,8 +291,7 @@ module pio_sm (
         3'b011: jmp_taken = y == 0;
         3'b100: jmp_taken = y != 0;
         3'b101: jmp_taken = x != y;
-        // jmp_pin is 0..31 but only 8 pins exist: pins 8+ read as 0
-        3'b110: jmp_taken = (jmp_pin < 5'd8) ? pins_in[jmp_pin[2:0]] : 1'b0;
+        3'b110: jmp_taken = all_pins[jmp_pin];
         3'b111: jmp_taken = !osr_empty;  // !OSRE
       endcase
     end
@@ -296,7 +314,7 @@ module pio_sm (
     pins_view = 32'd0;
     for (vb = 0; vb < 32; vb = vb + 1) begin
       view_pin = in_base + vb[4:0];
-      pins_view[vb] = (view_pin[4:3] == 2'b00) ? pins_in[view_pin[2:0]] : 1'b0;
+      pins_view[vb] = all_pins[view_pin];
     end
   end
 
@@ -313,7 +331,8 @@ module pio_sm (
       3'b110: mov_src = isr;
       3'b111: mov_src = osr;
       3'b101: mov_src = status_value;
-      default: mov_src = 32'd0;   // NULL; reserved; STATUS not implemented yet
+      3'b100: mov_src = helper_crc;  // reserved on the RP2040: the helper CRC here
+      default: mov_src = 32'd0;      // NULL
     endcase
     case (instr_data[4:3])
       2'b01: mov_val = ~mov_src;
@@ -334,11 +353,11 @@ module pio_sm (
     in_src = 32'd0;
     in_pin = 5'd0;
     case (instr_data[7:5])
-      // bit b = pin in_base + b; pins 8+ read 0
+      // bit b = pin in_base + b
       3'b000:
         for (b = 0; b < 32; b = b + 1) begin
           in_pin    = in_base + b[4:0];
-          in_src[b] = (in_pin[4:3] == 2'b00) ? pins_in[in_pin[2:0]] : 1'b0;
+          in_src[b] = all_pins[in_pin];
         end
       3'b001: in_src = x;
       3'b010: in_src = y;
@@ -387,6 +406,102 @@ module pio_sm (
   // OUT pin numbers, widened the same way
   wire [31:0] out_base32  = {27'd0, out_base};                         // first OUT pin
   wire [31:0] out_count32 = {26'd0, out_count};                        // pins written (0..32)
+
+  // ------------------------------------------------------------------
+  // Protocol helper chain, reached through helper pins 8-12
+  //   write 8: send a bit (each attempt is one bit slot)  read 8: received bit
+  //   write 9: 1 = send EOP                                read 9: bit ready or EOP seen
+  //   write 10: CRC enable                                 read 10: EOP seen
+  //   write 11: listen (receiver on)                       read 11: packet in progress
+  //                                                        read 12: stuffing error
+  // ------------------------------------------------------------------
+  wire is_set_pins = (instr_data[15:13] == 3'b111) && (instr_data[7:5] == 3'b000);
+  wire is_out_pins = (instr_data[15:13] == 3'b011) && (instr_data[7:5] == 3'b000);
+  wire is_mov_pins = is_mov && (instr_data[7:5] == 3'b000);
+
+  // Which of helper pins 8-11 this instruction writes, and the value for each
+  reg [3:0] hw_mask, hw_val;
+  integer hq;
+  always @(*) begin
+    hw_mask = 4'd0;
+    hw_val = 4'd0;
+    for (hq = 0; hq < 4; hq = hq + 1) begin
+      if (is_set_pins && (hq + 8 >= set_base32) && (hq + 8 - set_base32 < set_count32)) begin
+        hw_mask[hq] = 1'b1;
+        hw_val[hq] = instr_data[hq + 8 - set_base32];
+      end else if ((is_out_pins || is_mov_pins) && (hq + 8 >= out_base32) && (hq + 8 - out_base32 < out_count32)) begin
+        hw_mask[hq] = 1'b1;
+        hw_val[hq] = is_out_pins ? osr_data[hq + 8 - out_base32] : mov_val[hq + 8 - out_base32];
+      end
+    end
+  end
+
+  wire issue = clkdiv_tick && (delay_cnt == 5'd0);
+  wire helper_hold;
+  // A bit slot is every attempt to write pin 8, even one the stuffer stalls
+  wire tx_slot = helper_en && issue && hw_mask[0] && !stall_base;
+  // An EOP write waits too while a stuffed bit is pending: it has to go out before the EOP
+  wire eop_slot = helper_en && issue && hw_mask[1] && hw_val[1] && !stall_base;
+  wire stall = stall_base || (helper_en && (hw_mask[0] || (hw_mask[1] && hw_val[1])) && helper_hold);
+  wire completes = helper_en && issue && !stall;
+
+  // An IN from pins whose window covers pin 8 takes the received bit
+  wire [5:0] in_count = (instr_data[4:0] == 5'd0) ? 6'd32 : {1'b0, instr_data[4:0]};
+  wire rx_consume = completes && (instr_data[15:13] == 3'b010) && (instr_data[7:5] == 3'b000) &&
+                    (in_base <= 5'd8) && ({1'b0, 5'd8 - in_base} < in_count);
+
+  wire helper_dp, helper_dm, helper_oe;
+
+  helper_chain u_helpers (
+      .clk         (clk),
+      .rst_n       (rst_n),
+      .enable      (enable),
+      .helper_en   (helper_en),
+      .nrzi_en     (nrzi_en),
+      .low_speed   (helper_low_speed),
+      .stuff_count (stuff_count),
+      .both        (stuff_both),
+      .dp_pin      (dp_pin),
+      .bit_period  (bit_period),
+      .crc_width   (crc_width),
+      .crc_poly    (crc_poly),
+      .tx_slot     (tx_slot),
+      .tx_bit      (hw_val[0]),
+      .eop_slot    (eop_slot),
+      .eop_req     (completes && hw_mask[1] && hw_val[1]),
+      .crc_en_wr   (completes && hw_mask[2]),
+      .crc_en_val  (hw_val[2]),
+      .listen_wr   (completes && hw_mask[3]),
+      .listen_val  (hw_val[3]),
+      .rx_consume  (rx_consume),
+      .crc_load    (completes && is_mov && (instr_data[7:5] == 3'b011)),  // mov crc, <src>
+      .crc_load_val(mov_val),
+      .pins_in     (pins_in),
+      .tx_hold     (helper_hold),
+      .rd_pins     (helper_rd),
+      .crc         (helper_crc),
+      .drv_dp      (helper_dp),
+      .drv_dm      (helper_dm),
+      .drv_oe      (helper_oe)
+  );
+
+  // While the line driver is active it owns D+ and D-, like side-set beats OUT
+  reg [7:0] pins_out_m, pins_oe_m;
+  integer pm;
+  always @(*) begin
+    pins_out_m = pin_out_reg;
+    pins_oe_m = pin_oe_reg;
+    for (pm = 0; pm < 8; pm = pm + 1) begin
+      if (helper_en && helper_oe && (pm == {29'd0, dp_pin})) begin
+        pins_out_m[pm] = helper_dp;
+        pins_oe_m[pm] = 1'b1;
+      end
+      if (helper_en && helper_oe && (pm == {29'd0, dp_pin} + 1)) begin
+        pins_out_m[pm] = helper_dm;
+        pins_oe_m[pm] = 1'b1;
+      end
+    end
+  end
 
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -553,8 +668,8 @@ module pio_sm (
 
   assign instr_addr = pc;       // fetch address is the pc (combinational instruction memory read)
   assign tx_pop     = clkdiv_tick && (delay_cnt == 0) && !tx_empty && ((is_pull&&!pull_skip)||ap_refill);
-  assign pins_out   = pin_out_reg;
-  assign pins_oe    = pin_oe_reg;
+  assign pins_out   = pins_out_m;
+  assign pins_oe    = pins_oe_m;
 
   // Unused inputs (remove entries as the real logic uses them)
   wire _unused = &{rx_full,
@@ -563,6 +678,6 @@ module pio_sm (
                    push_thresh, in_shift_right, autopush,
                    // reserved / unsupported register bits
                    clkdiv[7:0], execctrl[31], execctrl[23:17], execctrl[6:0], shiftctrl[31:30],
-                   shiftctrl[15:0], 1'b0};
+                   shiftctrl[15:0], helper_ctrl[15:11], helper_ctrl[7], 1'b0};
 
 endmodule

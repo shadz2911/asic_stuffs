@@ -26,7 +26,8 @@ reg [15:0] counter;  // clocks spent in the current EOP bit
 
 always @(*) begin
     case (state)
-        IDLE: next_state = sending ? DATA : IDLE;
+        // send_eop from idle is a bare EOP: the low-speed keep-alive (USB 2.0 11.8.4.1)
+        IDLE: next_state = sending ? DATA : (send_eop ? SE0_1 : IDLE);
         DATA: next_state = send_eop && w_pulse ? SE0_1 : DATA;  // start on a bit boundary
         SE0_1: next_state = counter == bit_period - 16'd1 ? SE0_2 : SE0_1;
         SE0_2: next_state = counter == bit_period - 16'd1 ? EOP_J : SE0_2;

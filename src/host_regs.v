@@ -57,6 +57,9 @@ module host_regs (
     output reg [7:0] sm0_pins_init,
     output wire [15:0] sm0_instr,
     output wire sm0_instr_exec,
+    output reg [31:0] sm0_helper_ctrl,
+    output reg [5:0] sm0_crc_width,
+    output reg [31:0] sm0_crc_poly,
 
     // SM1 config
     output reg [31:0] sm1_clkdiv,
@@ -66,7 +69,10 @@ module host_regs (
     output reg [4:0] sm1_start_pc,
     output reg [7:0] sm1_pins_init,
     output wire [15:0] sm1_instr,
-    output wire sm1_instr_exec
+    output wire sm1_instr_exec,
+    output reg [31:0] sm1_helper_ctrl,
+    output reg [5:0] sm1_crc_width,
+    output reg [31:0] sm1_crc_poly
 );
 
 // Instruction memory and write control
@@ -116,6 +122,9 @@ always @(*) begin
         7'h36: rdata = {27'd0, sm0_start_pc};
         7'h38: rdata = {24'd0, sm0_pins_init};
         7'h39: rdata = {24'd0, sm0_pindirs_init};
+        7'h3B: rdata = sm0_helper_ctrl;
+        7'h3C: rdata = {26'd0, sm0_crc_width};
+        7'h3D: rdata = sm0_crc_poly;
         7'h41: rdata = sm1_rx_empty ? 32'd0 : sm1_rx_dout;
         7'h42: rdata = sm1_clkdiv;
         7'h43: rdata = sm1_execctrl;
@@ -124,6 +133,9 @@ always @(*) begin
         7'h46: rdata = {27'd0, sm1_start_pc};
         7'h48: rdata = {24'd0, sm1_pins_init};
         7'h49: rdata = {24'd0, sm1_pindirs_init};
+        7'h4B: rdata = sm1_helper_ctrl;
+        7'h4C: rdata = {26'd0, sm1_crc_width};
+        7'h4D: rdata = sm1_crc_poly;
         default: rdata = 32'd0;
     endcase
 end
@@ -162,6 +174,12 @@ always @(posedge clk) begin
         sm1_start_pc <= 5'd0;
         sm1_pins_init <= 8'hFF;
         sm1_pindirs_init <= 8'd0;
+        sm0_helper_ctrl <= 32'd0;  // helpers off
+        sm0_crc_width <= 6'd0;
+        sm0_crc_poly <= 32'd0;
+        sm1_helper_ctrl <= 32'd0;
+        sm1_crc_width <= 6'd0;
+        sm1_crc_poly <= 32'd0;
     end else begin
         sm0_clkdiv <= write_req && (addr == 7'h32) ? wdata : sm0_clkdiv;
         sm0_execctrl <= write_req && (addr == 7'h33) ? wdata : sm0_execctrl;
@@ -177,6 +195,12 @@ always @(posedge clk) begin
         sm1_start_pc <= write_req && (addr == 7'h46) ? wdata[4:0] : sm1_start_pc;
         sm1_pins_init <= write_req && (addr == 7'h48) ? wdata[7:0] : sm1_pins_init;
         sm1_pindirs_init <= write_req && (addr == 7'h49) ? wdata[7:0] : sm1_pindirs_init;
+        sm0_helper_ctrl <= write_req && (addr == 7'h3B) ? wdata : sm0_helper_ctrl;
+        sm0_crc_width <= write_req && (addr == 7'h3C) ? wdata[5:0] : sm0_crc_width;
+        sm0_crc_poly <= write_req && (addr == 7'h3D) ? wdata : sm0_crc_poly;
+        sm1_helper_ctrl <= write_req && (addr == 7'h4B) ? wdata : sm1_helper_ctrl;
+        sm1_crc_width <= write_req && (addr == 7'h4C) ? wdata[5:0] : sm1_crc_width;
+        sm1_crc_poly <= write_req && (addr == 7'h4D) ? wdata : sm1_crc_poly;
     end
 end
 

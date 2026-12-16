@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parent.parent
 TIMEOUT_SECONDS = 300
 
 # Skips the slow every-byte tests. No parentheses or pipes: this goes through a shell.
-TEST_FILTER = "[xsiv][.]test_[^e]"
+TEST_FILTER = "[xsivb][.]test_[^e]"
 
 # name, file, original text, buggy text
 BUGS = [
@@ -82,11 +82,26 @@ BUGS = [
     ("MOV: STATUS always uses TX", "pio_sm.v", "status_sel ? rx_fifo_level : tx_fifo_level", "tx_fifo_level"),
     ("MOV: PINS source ignores in_base", "pio_sm.v", "view_pin = in_base + vb[4:0];", "view_pin = vb[4:0];"),
     ("MOV: EXEC never runs", "pio_sm.v", "out_exec  <= 1'b1;", "out_exec  <= 1'b0;"),
+    ("helpers: receiver never re-centres", "line_receiver.v", "if (start || ((state == ACTIVE) && jk_edge))", "if (start)"),
+    ("helpers: stuffed bits kept on receive", "helper_chain.v", "wire rx_valid = stuff_en ? us_valid : rcv_sample;", "wire rx_valid = rcv_sample;"),
+    ("helpers: CRC read is a constant", "pio_sm.v", "3'b100: mov_src = helper_crc;", "3'b100: mov_src = 32'h800D;"),
+    ("helpers: stuffed bit lasts one clock", "helper_chain.v", "wire tx_pulse = tx_slot && (stuff_timer == 16'd0);", "wire tx_pulse = tx_slot;"),
+    ("helpers: received bits never reach the SM", "helper_chain.v", "if (rx_valid) begin", "if (1'b0) begin"),
+    # USB host tests are slow, so these run only the test that should catch them
+    ("USB: no keep-alive EOP from idle", "line_driver.v", "IDLE: next_state = sending ? DATA : (send_eop ? SE0_1 : IDLE);",
+     "IDLE: next_state = sending ? DATA : IDLE;", "host[.]test_keep"),
+    ("USB: JMP !OSRE inverted (CRC append)", "pio_sm.v", "3'b111: jmp_taken = !osr_empty;",
+     "3'b111: jmp_taken = osr_empty;", "host[.]test_out"),
+    ("USB: EOP drops a pending stuffed bit", "helper_chain.v", "(tx_slot || (eop_slot && in_stuff))",
+     "tx_slot", "host[.]test_stuffed"),
+    ("USB: receive state survives a cut-off packet", "helper_chain.v", "wire rx_reset = rcv_end || !(helper_en && listen);",
+     "wire rx_reset = rcv_end;", "host[.]test_cut"),
 ]
 
 
 def run_bug(bug):
-    name, filename, original, buggy = bug
+    name, filename, original, buggy, *own_filter = bug  # an optional 5th item replaces TEST_FILTER
+    test_filter = own_filter[0] if own_filter else TEST_FILTER
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         ignore = shutil.ignore_patterns("sim_build", "__pycache__", "*.fst", "results.xml")
@@ -101,7 +116,7 @@ def run_bug(bug):
 
         test_dir = root / "test"
         env = dict(os.environ, PWD=str(test_dir), PYTHONPATH="")
-        command = ["make", "-B", f"COCOTB_TEST_FILTER={TEST_FILTER}"]
+        command = ["make", "-B", f"COCOTB_TEST_FILTER={test_filter}"]
         try:
             result = subprocess.run(command, cwd=test_dir, env=env, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
