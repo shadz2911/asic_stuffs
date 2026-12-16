@@ -5,6 +5,8 @@ module bit_stuffer (
     input wire rst_n,
     input wire new_packet,
 
+    // STUFF_COUNT will eventually be configurable on startup via host
+    // BOTH also will be, refers to if just 1 or both 1s and 0s to look for
     input wire [2:0] STUFF_COUNT,
     input wire BOTH,
 
@@ -18,31 +20,37 @@ module bit_stuffer (
 localparam COUNTING=0, STUFF=1;
 reg state, next_state;
 
-reg [2:0] counter, next_counter;
-reg last_bit;
+wire last_bit, run_done;
+
+// Counts the bit that actually goes out, so the stuffed bit starts the next run
+bit_counter u_counter (
+    .clk        (clk),
+    .rst_n      (rst_n),
+    .new_packet (new_packet),
+    .STUFF_COUNT(STUFF_COUNT),
+    .BOTH       (BOTH),
+    .data       (out),
+    .w_pulse    (w_pulse),
+    .restart    (state == STUFF),
+    .run_done   (run_done),
+    .last_bit   (last_bit)
+);
+
+// 2 state SM: COUNTING passes data through and moves to STUFF when this bit
+// completes a run; STUFF sends the stuffed bit for one slot while the SM stalls
 
 always @(*) begin
     case (state)
-        COUNTING: begin
-            next_counter = (last_bit == data) && (BOTH || data) ? counter + 3'd1 : 3'd0;
-            next_state = next_counter == (STUFF_COUNT-1) ? STUFF : COUNTING;
-        end
-        STUFF: begin
-            next_counter = 3'd0;
-            next_state = COUNTING;
-        end
+        COUNTING: next_state = run_done ? STUFF : COUNTING;
+        STUFF:    next_state = COUNTING;
     endcase
 end
 
 always @(posedge clk) begin
     if (!rst_n || new_packet) begin
         state <= COUNTING;
-        counter <= 3'd0;
-        last_bit <= 1'b0;
     end else if (w_pulse) begin
         state <= next_state;
-        counter <= next_counter;
-        last_bit <= (state == STUFF) ? !last_bit : data;
     end
 end
 

@@ -1,0 +1,17 @@
+# Module-level tests for the protocol helper blocks (no PIO, no host interface).
+# Run from test/:   PYTHONPATH= make -B -f Makefile.helpers
+
+SIM ?= icarus
+FST ?= -fst
+TOPLEVEL_LANG ?= verilog
+SRC_DIR = $(PWD)/../src
+SIM_BUILD = sim_build/helpers
+
+VERILOG_SOURCES = $(SRC_DIR)/bit_counter.v \
+                  $(SRC_DIR)/bit_stuffer.v \
+                  $(SRC_DIR)/bit_unstuffer.v \
+                  $(PWD)/tb_bit_stuffing.v
+TOPLEVEL = tb_bit_stuffing
+COCOTB_TEST_MODULES = test_bit_stuffing
+
+include $(shell cocotb-config --makefiles)/Makefile.sim
