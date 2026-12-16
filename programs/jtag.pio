@@ -1,0 +1,19 @@
+; JTAG controller (test/test_jtag.py).
+;
+; Every TCK cycle takes two bits from the OSR, TDI then TMS, and samples one
+; TDO bit into the ISR, so the MCU drives the TAP state machine and the data
+; from the same FIFO words.
+;   OUT pins (count 2): TDI, TMS     side-set (1 pin): TCK     IN pin: TDO
+;   Shift right both ways, autopull at 32 (16 TCK cycles per word),
+;   autopush at 16 (the 16 TDO bits for one word land in bits 31:16).
+; TCK period is 5 cycles. IEEE 1149.1: the target samples TDI/TMS on TCK
+; rising and changes TDO on TCK falling. TCK stays low for 3 cycles because
+; inputs pass through a 2-flop synchroniser: TDO from the fall reaches IN on the
+; third cycle. A real target's TDO delay needs more: slow it down with CLKDIV.
+
+.program jtag
+.side_set 1
+.wrap_target
+    out pins, 2  side 0 [2]   ; TDI and TMS change while TCK is low; an empty FIFO stalls here, TCK low
+    in pins, 1   side 1 [1]   ; TCK rises: the target samples TDI and TMS; TDO changed on the last fall
+.wrap

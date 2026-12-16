@@ -1,0 +1,130 @@
+; USB low-speed host programs for the protocol helpers (test/test_usb_host.py).
+;
+; The MCU loads one image at a time into the 32-word instruction memory:
+;   IN image:    usb_token (SM0) + usb_in_receive (SM1)
+;   OUT image:   usb_out_send (SM0) + usb_out_receive (SM1)
+;   RESET image: usb_bus_reset (SM0)
+;
+; Helper pins (HELPERCTRL enabled, D+ on uio[4], D- on uio[5]):
+;   write 8: send a bit       read 8: the received bit
+;   write 9: 1 = EOP          read 9: a bit is ready, or the packet ended
+;   write 10: CRC enable      read 10: the packet ended (EOP); used as the JMP pin
+;   write 11: listen          read 11: a packet is in progress
+; Extension: `crc` as a MOV destination or source is the helper CRC
+; (MOV's reserved codes 011 and 100). test/pio_source.py assembles it.
+;
+; Timings are USB 2.0: 7.1.18 (gaps), 8.3.5 (CRC), 7.1.7.5 (reset).
+
+.program usb_token
+; SM0, IN image. FIFO: bit count - 1, then the packet, LSB first (autopull 32).
+; SET pins 9-10, OUT pin 8.
+.wrap_target
+    out x, 32
+bit:
+    out pins, 1 [31]      ; one bit per 33 cycles: this, 31 delay, the jmp
+    jmp x-- bit
+    set pins, 1           ; EOP
+    irq 0                 ; SM1: listen
+.wrap
+
+.program usb_in_receive
+; SM1, IN image. Receives the device's reply, checks the CRC16 on chip and,
+; if it's good DATA, sends the ACK. Then pushes ~(bits after the PID) and
+; raises IRQ 2. FIFO in: the residue once, then one ACK word per IN.
+; SET pins 9-11, IN/OUT pin 8, JMP pin 10, autopush 32.
+    pull block            ; the CRC16 residue (0x800D), once
+    mov y, osr
+.wrap_target
+public listen:
+    wait 1 irq 0          ; SM0 has sent the token
+    mov crc, ~null        ; CRC16 starts at all ones
+    set pins, 0b100       ; listen
+    set x, 15             ; SYNC + PID: not in the CRC
+bit:
+    wait 1 pin 1          ; a bit is ready, or the EOP came
+    jmp pin done          ; the EOP
+    in pins, 1
+    jmp x-- bit
+    set pins, 0b110       ; CRC on. Runs once: x has wrapped to ~0,
+    jmp bit               ; and now counts down the bits after the PID
+done:
+    push [31]             ; the rest of the packet. The delays add up to the turnaround gap
+    in x, 32 [31]         ; ~x = bits after the PID, for the MCU (autopushed)
+    mov x, crc [31]
+    set pins, 0 [31]      ; stop listening
+    pull block [31]       ; the ACK, taken even if unused, so none is left over
+    jmp x!=y finish [31]  ; bad CRC, NAK or STALL: no ACK
+    set x, 15
+ack:
+    out pins, 1 [31]
+    jmp x-- ack
+    set pins, 1           ; EOP
+finish:
+    irq 2                 ; tell the MCU
+.wrap
+
+.program usb_out_send
+; SM0, OUT image: token, gap, then DATA with a CRC16 the chip computes and appends.
+; FIFO: 31, token; payload bit count, then SYNC + PID + payload from a new word.
+; SET pins 9-10, OUT pin 8, autopull 32.
+.wrap_target
+    out x, 32             ; token bits - 1
+token_bit:
+    out pins, 1 [31]
+    jmp x-- token_bit
+    set pins, 0b11 [31]   ; EOP, CRC enable on
+    set x, 2 [31]
+gap:
+    jmp x-- gap [31]      ; first DATA bit 162 cycles after the EOP: about 2.9 bit times of J
+    out x, 32             ; payload bits (0 for a zero-length packet)
+    set y, 15
+header_bit:
+    out pins, 1 [31]      ; SYNC + PID
+    jmp y-- header_bit
+    mov crc, ~null        ; CRC16 over the payload only
+next:
+    jmp x-- payload_bit
+    mov x, ~crc           ; sent inverted, most significant bit first...
+    mov osr, ::x          ; ...so bit-reverse: CRC bit 15 lands at OSR bit 16
+    out null, 16
+crc_bit:
+    out pins, 1 [31]
+    jmp !osre crc_bit     ; 16 bits, until the OSR is empty
+    set pins, 0b11        ; EOP
+    irq 0                 ; SM1: listen for the handshake
+.wrap
+payload_bit:
+    out pins, 1 [30]      ; + 2 jmps = 33 cycles per bit
+    jmp next
+
+.program usb_out_receive
+; SM1, OUT image: receive the handshake, push it, raise IRQ 2.
+; SET pins 9-11, IN pin 8, JMP pin 10, autopush 32.
+.wrap_target
+public listen:
+    wait 1 irq 0
+    set pins, 0b100       ; listen
+bit:
+    wait 1 pin 1
+    jmp pin done          ; run to the EOP: it resets the receive side
+    in pins, 1
+    jmp bit
+done:
+    push                  ; a handshake is 16 bits, at the top of the ISR
+    set pins, 0           ; stop listening
+    irq 2
+.wrap
+
+.program usb_bus_reset
+; SM0, RESET image, helpers off. Drives SE0 for (FIFO word + 1) x 32 cycles.
+; SET pins 4-5 (D+, D-).
+    pull block
+    mov x, osr
+    set pins, 0           ; levels first, so there's no SE1 glitch...
+    set pindirs, 3        ; ...then drive D+ and D-: SE0
+hold:
+    jmp x-- hold [31]
+    set pindirs, 0        ; release: the device's pull-up brings back J
+    irq 2
+stop:
+    jmp stop

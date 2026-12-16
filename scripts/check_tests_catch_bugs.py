@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parent.parent
 TIMEOUT_SECONDS = 300
 
 # Skips the slow every-byte tests. No parentheses or pipes: this goes through a shell.
-TEST_FILTER = "[xsivb][.]test_[^e]"
+TEST_FILTER = "[xsivbg][.]test_[^e]"
 
 # name, file, original text, buggy text
 BUGS = [

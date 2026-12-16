@@ -2,7 +2,8 @@
 """The chip as a full USB low-speed host: SETUP/OUT, bus reset, keep-alive, enumeration.
 
 The MCU (the Python `Mcu` class here) loads one of three program images into
-the 32-word instruction memory, depending on the transaction:
+the 32-word instruction memory, depending on the transaction. The programs are
+in programs/usb_host.pio:
 
   IN image     SM0 sends the token; SM1 listens, checks the CRC16, ACKs good data.
   OUT image    SM0 sends the token, waits out the gap, sends DATA with a CRC16 the
@@ -19,6 +20,7 @@ The device model is a low-speed HID-style device with its own bit clock.
 import cocotb
 from cocotb.triggers import ClockCycles, FallingEdge
 
+from pio_source import load, relocate
 from test_uart_tx import ADDR_CTRL, ADDR_INSTR, reset_chip
 from test_usb import (CHIP_BIT_PERIOD, DM, DP, GOOD_PACKET_RESIDUE, J, K, PID_ACK, PID_DATA0,
                       PID_DATA1, PID_IN, PID_NAK, PINS_FOR, REAL_CLOCKS_PER_BIT, SE0, SYNC,
@@ -55,99 +57,38 @@ def execctrl(top, bottom, jmp_pin=0):
     return (jmp_pin << 24) | (top << 12) | (bottom << 7)
 
 
-IN_SM0 = [
-    0x6020,  # 0: out x, 32           token bits - 1
-    0x7F01,  # 1: out pins, 1 [31]    one bit per 33 cycles, through the helpers
-    0x0041,  # 2: jmp x-- 1
-    0xE001,  # 3: set pins, 1         EOP
-    0xC000,  # 4: irq set 0           SM1: listen (wraps to 0 for the next token)
-]
-IN_SM1_WAIT, IN_SM1_FIN = 7, 27
-IN_SM1 = [
-    0x80A0,           # 5:  pull block          the CRC16 residue, once
-    0xA047,           # 6:  mov y, osr
-    0x20C0,           # 7:  wait 1 irq 0        SM0 has sent the token
-    0xA06B,           # 8:  mov crc, ~null
-    0xE004,           # 9:  set pins, 0b100     listen
-    0xE02F,           # 10: set x, 15           SYNC + PID: not in the CRC
-    0x20A1,           # 11: bit: wait 1 pin 1   a bit, or the EOP
-    0x00C0 | 17,      # 12: jmp pin done
-    0x4001,           # 13: in pins, 1
-    0x0040 | 11,      # 14: jmp x-- bit
-    0xE006,           # 15: set pins, 0b110     CRC on. Runs once: x has wrapped to ~0,
-    0x0000 | 11,      # 16: jmp bit             and now counts the bits after the PID
-    0x9F20,           # 17: done: push [31]     the delays add up to the turnaround gap
-    0x5F20,           # 18: in x, 32 [31]       ~x = bits after the PID (autopushed)
-    0xBF24,           # 19: mov x, crc [31]
-    0xFF00,           # 20: set pins, 0 [31]    stop listening
-    0x9FA0,           # 21: pull block [31]     the ACK, taken even if unused: none is left over
-    0x1FA0 | IN_SM1_FIN,  # 22: jmp x!=y fin [31]  bad CRC, NAK or STALL: no ACK
-    0xE02F,           # 23: set x, 15
-    0x7F01,           # 24: ack: out pins, 1 [31]
-    0x0040 | 24,      # 25: jmp x-- ack
-    0xE001,           # 26: set pins, 1         EOP
-    0xC002,           # 27: fin: irq set 2      tell the MCU (wraps to 7)
-]
+PROGRAMS = load("usb_host.pio")
 
-OUT_SM1_WAIT = 21
-OUT_SM0 = [
-    0x6020,           # 0:  out x, 32           token bits - 1
-    0x7F01,           # 1:  tok: out pins, 1 [31]
-    0x0041,           # 2:  jmp x-- tok
-    0xFF03,           # 3:  set pins, 0b11 [31] EOP, CRC enable on
-    0xFF22,           # 4:  set x, 2 [31]
-    0x1F45,           # 5:  gap: jmp x-- gap [31]  first DATA bit 162 clocks after the EOP: ~2.9 bits of J
-    0x6020,           # 6:  out x, 32           payload bits (0 for a zero-length packet)
-    0xE04F,           # 7:  set y, 15
-    0x7F01,           # 8:  hdr: out pins, 1 [31]  SYNC + PID
-    0x0088,           # 9:  jmp y-- hdr
-    0xA06B,           # 10: mov crc, ~null      CRC16 over the payload only (8.3.5)
-    0x0040 | 19,      # 11: next: jmp x-- pay
-    0xA02C,           # 12: mov x, ~crc         sent inverted, MSb first (8.3.5)...
-    0xA0F1,           # 13: mov osr, ::x        ...so bit-reverse: CRC bit 15 lands at OSR bit 16
-    0x6070,           # 14: out null, 16
-    0x7F01,           # 15: crc: out pins, 1 [31]
-    0x00E0 | 15,      # 16: jmp !osre crc       16 bits, until the OSR is empty
-    0xE003,           # 17: set pins, 0b11      EOP
-    0xC000,           # 18: irq set 0           SM1: listen for the handshake (wraps to 0)
-    0x7E01,           # 19: pay: out pins, 1 [30]  +2 jmps = 33 cycles per bit
-    0x0000 | 11,      # 20: jmp next
-]
-OUT_SM1 = [
-    0x20C0,           # 21: wait 1 irq 0
-    0xE004,           # 22: set pins, 0b100     listen
-    0x20A1,           # 23: bit: wait 1 pin 1
-    0x00C0 | 27,      # 24: jmp pin done        run to the EOP: it resets the NRZI decoder
-    0x4001,           # 25: in pins, 1
-    0x0000 | 23,      # 26: jmp bit
-    0x8020,           # 27: done: push          a handshake is 16 bits, at the top of the ISR
-    0xE000,           # 28: set pins, 0         stop listening
-    0xC002,           # 29: irq set 2           (wraps to 21)
-]
 
-RESET_SM0 = [
-    0x80A0,  # 0: pull block          SE0 length, in 32-cycle steps
-    0xA027,  # 1: mov x, osr
-    0xE000,  # 2: set pins, 0         levels first, so no SE1 glitch...
-    0xE083,  # 3: set pindirs, 3      ...then drive D+ and D-: SE0
-    0x1F44,  # 4: hold: jmp x-- hold [31]
-    0xE080,  # 5: set pindirs, 0      release: the device's pull-up brings back J
-    0xC002,  # 6: irq set 2
-    0x0007,  # 7: jmp 7
-]
+def placed(name, offset):
+    """A program from programs/usb_host.pio, loaded at `offset`: JMPs, wraps and labels moved."""
+    program = PROGRAMS[name]
+    return dict(words=relocate(program["words"], offset), start=offset,
+                wrap_target=program["wrap_target"] + offset, wrap=program["wrap"] + offset,
+                labels={label: address + offset for label, address in program["labels"].items()})
+
+
+def sm_config(program, shift, pinctrl, extra, jmp_pin=0):
+    return [(EXECCTRL, execctrl(program["wrap"], program["wrap_target"], jmp_pin)), (SHIFTCTRL, shift),
+            (PINCTRL, pinctrl), (START_PC, program["start"])] + extra
+
+
+IN_TOKEN = placed("usb_token", 0)
+IN_RECEIVE = placed("usb_in_receive", len(IN_TOKEN["words"]))
+OUT_SEND = placed("usb_out_send", 0)
+OUT_RECEIVE = placed("usb_out_receive", len(OUT_SEND["words"]))
+BUS_RESET = placed("usb_bus_reset", 0)
+IN_SM1_WAIT, OUT_SM1_WAIT = IN_RECEIVE["labels"]["listen"], OUT_RECEIVE["labels"]["listen"]
 
 IMAGES = {
-    "in": dict(words=IN_SM0 + IN_SM1, enable=0x3, sm1_preload=[GOOD_PACKET_RESIDUE], config={
-        SM0: [(EXECCTRL, execctrl(4, 0)), (SHIFTCTRL, SHIFT_SEND), (PINCTRL, SM0_PINCTRL), (START_PC, 0)] + HELPERS,
-        SM1: [(EXECCTRL, execctrl(IN_SM1_FIN, IN_SM1_WAIT, jmp_pin=10)), (SHIFTCTRL, SHIFT_RECEIVE),
-              (PINCTRL, SM1_PINCTRL), (START_PC, 5)] + HELPERS}),
-    "out": dict(words=OUT_SM0 + OUT_SM1, enable=0x3, sm1_preload=[], config={
-        SM0: [(EXECCTRL, execctrl(18, 0)), (SHIFTCTRL, SHIFT_SEND), (PINCTRL, SM0_PINCTRL), (START_PC, 0)] + HELPERS,
-        SM1: [(EXECCTRL, execctrl(29, OUT_SM1_WAIT, jmp_pin=10)), (SHIFTCTRL, SHIFT_RECEIVE),
-              (PINCTRL, SM1_PINCTRL), (START_PC, OUT_SM1_WAIT)] + HELPERS}),
-    "reset": dict(words=RESET_SM0, enable=0x1, sm1_preload=[], config={
-        SM0: [(EXECCTRL, execctrl(31, 0)), (SHIFTCTRL, 1 << 19), (PINCTRL, (2 << 26) | (4 << 5)),
-              (START_PC, 0), (HELPERCTRL, 0)]}),
+    "in": dict(words=IN_TOKEN["words"] + IN_RECEIVE["words"], enable=0x3, sm1_preload=[GOOD_PACKET_RESIDUE], config={
+        SM0: sm_config(IN_TOKEN, SHIFT_SEND, SM0_PINCTRL, HELPERS),
+        SM1: sm_config(IN_RECEIVE, SHIFT_RECEIVE, SM1_PINCTRL, HELPERS, jmp_pin=10)}),
+    "out": dict(words=OUT_SEND["words"] + OUT_RECEIVE["words"], enable=0x3, sm1_preload=[], config={
+        SM0: sm_config(OUT_SEND, SHIFT_SEND, SM0_PINCTRL, HELPERS),
+        SM1: sm_config(OUT_RECEIVE, SHIFT_RECEIVE, SM1_PINCTRL, HELPERS, jmp_pin=10)}),
+    "reset": dict(words=BUS_RESET["words"], enable=0x1, sm1_preload=[], config={
+        SM0: sm_config(BUS_RESET, 1 << 19, (2 << 26) | (4 << 5), [(HELPERCTRL, 0)])}),
 }
 assert all(len(image["words"]) <= 32 for image in IMAGES.values())
 
