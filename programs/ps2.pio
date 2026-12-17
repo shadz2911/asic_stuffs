@@ -1,0 +1,49 @@
+; PS/2 host (test/test_ps2.py): receives device frames and sends commands.
+;
+; Pins: DATA = IN/SET/OUT base, CLK = DATA + 1, also the JMP pin. Both lines are
+; open-drain with OE_INVERT set and their pin values 0, so a pindir is the line
+; level: 1 releases the line to its pull-up, 0 pulls it low.
+;   SET pindirs (count 2): bit 0 = DATA, bit 1 = CLK    OUT pindirs (count 1): DATA
+; Device -> host: 11 bits (start 0, 8 data LSB first, odd parity, stop 1), valid
+; while the device holds CLK low. Shift right, autopush at 11: bits 31:21.
+; Host -> device: the MCU pushes one word, bits [15:0] = inhibit time in 32-cycle
+; steps (>= 100 us), bits [25:16] = 8 data bits, parity, stop. The program holds
+; CLK low, pulls DATA low (request to send), releases CLK, then puts each bit out
+; while the device holds CLK low. The device's ACK bit on the 11th clock is pushed
+; on its own (bit 31, 0 = acknowledged).
+; The MCU checks parity, because the PIO has no XOR.
+; STATUS: EXECCTRL status_sel 0, status_n 1, so `mov x, status` is ~0 while the
+; TX FIFO is empty.
+.program ps2
+.wrap_target
+idle:
+    mov x, status
+    jmp !x send            ; a command is waiting
+    jmp pin idle           ; CLK high: the bus is idle
+    set x, 10              ; CLK low: the device is sending
+receive_bit:
+    wait 0 pin 1
+    in pins, 1
+    wait 1 pin 1
+    jmp x-- receive_bit
+    jmp idle
+send:
+    pull
+    out y, 16
+    set pindirs, 0b01      ; CLK low: inhibit
+inhibit:
+    jmp y-- inhibit [31]
+    set pindirs, 0b00      ; DATA low as well: request to send
+    set pindirs, 0b10      ; release CLK, so the device starts clocking
+    wait 1 pin 1           ; until CLK reads high: sync2 lag and the pull-up's rise
+    set x, 9
+send_bit:
+    wait 0 pin 1           ; DATA changes only while CLK is low
+    out pindirs, 1
+    wait 1 pin 1
+    jmp x-- send_bit
+    wait 0 pin 1           ; 11th clock: the ACK
+    in pins, 1
+    push
+    wait 1 pin 1
+.wrap

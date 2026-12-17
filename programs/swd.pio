@@ -1,0 +1,35 @@
+; SWD host (test/test_swd.py).
+;
+; The MCU runs the protocol and the PIO moves the bits. Each TX FIFO command
+; word is a bit count and a direction:
+;   bits [4:0] = count - 1 (1 to 32 bits), bit 5 = 1 to write, 0 to read.
+; A write command is followed by one data word, sent LSB first. A read pushes
+; one word with the bits at its top end (shift right), so the MCU shifts it down
+; by 32 - count. A turnaround cycle is a read whose bit is thrown away.
+;   side-set (1 pin): SWCLK    OUT, IN and SET pin: SWDIO
+; ADIv5 (ARM IHI 0031): the host changes SWDIO on SWCLK falling and the target
+; samples on the rise; the target changes SWDIO on a rise and the host samples
+; on the next rise. SWCLK stops low between commands, which SWD allows.
+; SWCLK period is 5 cycles at CLKDIV 1: low for 3 so the target's bit gets
+; through sync2 before IN samples it, as in jtag.pio.
+.program swd
+.side_set 1
+.wrap_target
+command:
+    pull               side 0
+    out x, 5           side 0
+    out y, 1           side 0
+    jmp !y read        side 0
+    set pindirs, 1     side 0      ; drive SWDIO
+    pull               side 0      ; the data
+write_bit:
+    out pins, 1        side 0 [2]  ; SWCLK falls, SWDIO changes
+    jmp x-- write_bit  side 1 [1]  ; SWCLK rises: the target samples
+    jmp command        side 0
+read:
+    set pindirs, 0     side 0      ; release SWDIO
+read_bit:
+    in pins, 1         side 1 [1]  ; sample as SWCLK rises; the target then sends its next bit
+    jmp x-- read_bit   side 0 [2]
+    push               side 0
+.wrap
