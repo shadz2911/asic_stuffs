@@ -15,7 +15,10 @@
 |[16:12]|WRAP_TOP|`wrap_top`|after this address…|
 |[11:7]|WRAP_BOTTOM|`wrap_bottom`|…go back to this one|
 
-Other bits (status select, out-enable tricks) aren't supported here.
+|4|STATUS_SEL|`status_sel`|MOV STATUS compares the TX (0) or RX (1) FIFO level|
+|[3:0]|STATUS_N|`status_n`|MOV STATUS gives all 1s when that level is below N|
+
+The out-enable bits (OUT_EN_SEL, INLINE_OUT_EN, OUT_STICKY) aren't supported here.
 
 ## `shiftctrl`: how the shift registers behave (datasheet 3.5.4)
 

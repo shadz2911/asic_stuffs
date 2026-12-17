@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-An RP2040-PIO-style programmable protocol emulator ASIC for the Jane Street competition, built on the Tiny Tapeout IHP CMOS5L Verilog template. The chip must be reprogrammable after fabrication: UART, SPI and I2C first. Submission deadline: 2027-01-18. Verification methodology is judged.
+An RP2040-PIO-style programmable protocol emulator ASIC for the Jane Street competition, built on the Tiny Tapeout IHP CMOS5L Verilog template. The chip must be reprogrammable after fabrication. Programs exist and are tested in simulation for UART, SPI, I2C, JTAG and a USB low-speed host (enumeration included). Submission deadline: 2027-01-18. Verification methodology is judged.
+
+Work happens on `sa-dev-branch`; `cmos5l` is the CMOS5L integration branch. Don't merge into `main`, because its workflow files conflict.
 
 ## Commands
 
@@ -22,7 +24,9 @@ make -B GATES=yes                                    # gate-level; needs PDK_ROO
 
 - `PYTHONPATH=` clears a ROS path on the main dev machine that otherwise injects a pytest plugin and prints a misleading traceback.
 - `COCOTB_TEST_FILTER` passes through a shell, so parentheses and pipes in the regex break the command.
-- `python3 scripts/check_tests_catch_bugs.py` (venv active, from anywhere) adds known bugs to temporary copies of the repo and reports any the tests miss. Add a bug to its list when adding a feature.
+- The full suite (142 tests in 11 modules, listed in `COCOTB_TEST_MODULES`) takes about 8 minutes. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
+- `python3 scripts/check_tests_catch_bugs.py` (venv active, from anywhere) adds known bugs to temporary copies of the repo and reports any the tests miss. Add a bug to its list when adding a feature. An entry can carry a fifth field, its own `COCOTB_TEST_FILTER`, so that it only runs the tests that should catch it. A full run takes about an hour. Don't edit `src/` while it runs, because it copies the repo when each bug starts.
+- `test/test_bit_stuffing.py` with `tb_bit_stuffing.v` and `Makefile.helpers` is a separate unit bench for the stuffer, unstuffer and bit counter: `PYTHONPATH= make -B -f Makefile.helpers`.
 - Failing tests made local `make` runs exit non-zero, but the template's CI comment says not to rely on that, so CI also runs `grep failure results.xml`. Read the `TESTS=` summary.
 
 Lint and strict compile, from the repo root:
@@ -46,13 +50,35 @@ GDS hardening runs in the `gds` GitHub Action (`TinyTapeout/tt-gds-action@ihp-cm
 
 ## Architecture
 
-`src/project.v` (`tt_um_shadz2911_pio`) is structural only: it has Tiny Tapeout's fixed port list and wires the blocks together. It contains two `pio_sm` instances, one TX and one RX `fifo` per SM, one `instr_mem` with a read port per SM, and the host interface (`host_spi` + `host_regs`). Current pins: `ui_in[7:5]` = SPI SCK, CS_n, MOSI; `uo_out[7]` = MISO; `ui_in[0]` feeds PIO pin 0 (UART RX); `uo_out[0]` is SM0's pin 0 (UART TX).
+`src/project.v` (`tt_um_shadz2911_pio`) is structural only: it has Tiny Tapeout's fixed port list and wires the blocks together. It contains:
+
+- two `pio_sm` instances, each with its own `helper_chain` inside it
+- one TX and one RX `fifo` per SM
+- one `instr_mem` with a read port per SM
+- the shared `irq_flags`
+- `pin_mux`
+- the host interface (`host_spi` + `host_regs`)
+
+Pins:
+
+- Host SPI: `ui_in[7:5]` = SCK, CS_n, MOSI; `uo_out[7]` = MISO. The rest of `uo_out` is 0.
+- PIO pin N is `uio[N]`, for N = 0 to 7. All of `uio_in` goes through one `sync2`.
+- Outputs: `pin_mux` combines both SMs' pins, and the higher-numbered SM wins where both drive a pin. `uio_oe` is the combined pindirs XOR `OE_INVERT`.
+- With `OE_INVERT` set, pindir 1 releases the pin and pindir 0 pulls it low, which is how I2C runs open-drain.
 
 ### Program flow across files
 
 `programs/*.pio` → `scripts/assemble.py` → `test/build/uart.hex`. The tests read that file and load it over SPI. It also reaches `instr_mem.INIT_FILE` through `tb.PROGRAM_HEX` for the `$readmemh` preload, which exists only under `SIM`, so a test can pass on the preload alone unless it overwrites the memory first.
 
 The assembler packs programs back to back and relocates JMP targets, because JMP addresses are absolute. It prints each program's `START_PC`, wrap points and `SIDESET_COUNT`. The tests hardcode the matching config words (`UART_TX_*`, `UART_RX_*`), so changing the program order in `test/Makefile` means updating them too.
+
+Only UART uses that hex image. The other tests assemble their own program and load it over SPI:
+
+- `test/pio_source.py` `load("x.pio")` assembles every `.program` in a file with `adafruit_pioasm` and returns words, wrap points and labels. `relocate(words, offset)` moves a program to another address. JTAG and the USB host use it.
+- `test_i2c.py` has its own copy of that loop.
+- `test_spi.py`, `test_usb.py` and `test_helpers.py` still use hand-written hex words.
+
+`adafruit_pioasm` 1.3.8 has no `.word` directive, so use `irq N`, not `irq set N`. It doesn't know this chip's `crc` MOV operand either. `pio_source.py` assembles that operand as `x` or `null`, then patches the field.
 
 ### Host interface
 
@@ -61,8 +87,22 @@ The MCU controls everything over SPI mode 0, MSB first. `src/host_regs.v` is the
 - **Layers:** `host_spi` handles the frame and raises `req` with `wr`, `addr` and `data`. `host_regs` turns those into one-cycle strobes and held registers. `rdata` is combinational and follows `addr`.
 - **Frames:** a write is `[1 aaaaaaa][32 data bits]`; a read is `[0 aaaaaaa][8 dummy bits][32 data bits on MISO]`. Holding CS_n low continues as a burst to the same address, and CS_n going high discards a partial frame.
 - **Reads:** `req` means "the word has been sent", so it only triggers the pop on `RXF`. It fires on the last data bit, and `miso_shift` reloads one cycle later for a burst. Popping any earlier makes a single read lose the next word.
-- **Registers:** `INSTR` `0x00-0x1F`, `CTRL` `0x20` (per-SM enable), `FSTAT` `0x21`. Each SM has a block at `0x30` / `0x40`: `TXF`, `RXF`, `CLKDIV`, `EXECCTRL`, `SHIFTCTRL`, `PINCTRL`, `START_PC`, then `PINS_INIT` at offset 8.
+- **Registers:**
+  - `INSTR` `0x00-0x1F`
+  - `CTRL` `0x20`: per-SM enable
+  - `FSTAT` `0x21`
+  - `IRQ` `0x22`: read the 8 flags; writing 1s clears them
+  - `OE_INVERT` `0x23`: per-pin output-enable inversion for open-drain buses
+- **Per-SM block** at `0x30` / `0x40`, by offset:
+  - `0` `TXF`, `1` `RXF`
+  - `2` `CLKDIV`, `3` `EXECCTRL`, `4` `SHIFTCTRL`, `5` `PINCTRL`
+  - `6` `START_PC`
+  - `8` `PINS_INIT`, `9` `PINDIRS_INIT`
+  - `A` `INSTR` (a forced instruction; it runs only while the SM is enabled)
+  - `B` `HELPERCTRL`, `C` `CRC_WIDTH`, `D` `CRC_POLY`
+- **FSTAT bits** (SM0 is the lower bit of each pair): RX full `[1:0]`, RX empty `[9:8]`, TX full `[17:16]`, TX empty `[25:24]`.
 - **Startup:** SMs reset disabled. A disabled SM holds `pc` at `start_pc` and its pins at `PINS_INIT`, which resets to all high so UART lines idle correctly. Write config only while disabled.
+- **What survives a disable:** x, y, OSR and ISR are kept, and `pc` goes back to `start_pc`.
 - **SCK limits in simulation:** writes work at `clk/4`, but burst reads need `clk/6` or slower. That's with ideal pins and SCK lined up with `clk`; plan on `clk/8` for silicon.
 
 ### `pio_sm.v`
@@ -73,8 +113,77 @@ The header comment states the execution rule. An instruction is issued on a `clk
 - **Side-set exception:** side-set applies on every issue, even when stalled. It comes after the `if (!stall)` block because the last non-blocking write wins, and side-set must beat OUT and SET on a shared pin.
 - **Combinational vs clocked:** decisions needed in the same cycle (`jmp_taken`, `next_pc`, `stall`, `tx_pop`, `rx_push`) are combinational. State changes are in the clocked block, inside `if (!stall)`.
 - **Runtime config:** `clkdiv`, `execctrl`, `shiftctrl` and `pinctrl` use the RP2040 `SMx_*` bit layout and are sliced into named wires at the top of the module. They are runtime signals, so don't use them as widths, part-select bounds or `generate` conditions. Variable-width pin writes loop over the 8 pins; variable bit extraction uses masks and shifts.
-- **Encodings that are easy to miss:** a threshold or OUT/IN bit count of 0 means 32. Shifting 32 bits by 32 gives 0, so `n = 32` needs special-casing. Only 8 pins exist, so pin indexes of 8 or more read as 0.
-- **Not implemented:** MOV, IRQ and `wait irq`, OUT/MOV EXEC, OUT to ISR, autopull, and the fractional clock divider.
+- **Encodings that are easy to miss:** a threshold or OUT/IN bit count of 0 means 32. Shifting 32 bits by 32 gives 0, so `n = 32` needs special-casing. Only 8 real pins exist. Pins 8 to 12 are the helper pins when `HELPERCTRL[0]` is set, and pin indexes above that read as 0.
+- **Autopull:** the refill happens only when an OUT runs (`ap_needed`), not in the background as on the RP2040.
+- **MOV:** a MOV to OSR or ISR resets that register's shift count. MOV STATUS uses `EXECCTRL[4:0]`.
+- **Not implemented:** OUT to ISR (a `TODO`) and OUT to PC, the fractional clock divider, and FIFO join.
+
+### Protocol helpers (`helper_chain.v`)
+
+Each SM has a chain of fixed hardware for USB-style lines, which a PIO program can't do quickly enough on its own:
+
+- **Send:** bit stuffer → NRZI encoder → line driver.
+- **Receive:** line receiver → NRZI decoder → bit unstuffer → a one-bit mailbox.
+- **CRC:** a `crc_engine` taps received bits while listening, and sent data bits otherwise.
+
+The program reaches the helpers through virtual pins 8 to 12:
+
+| Pin | Write | Read |
+| --- | --- | --- |
+| 8 | send a bit | the received bit |
+| 9 | 1 = send EOP | bit ready, or EOP |
+| 10 | CRC enable | EOP seen (use it as the JMP pin) |
+| 11 | listen | packet in progress |
+| 12 | — | stuffing error |
+
+The CRC is a MOV operand that uses reserved codes: `mov crc, <src>` is destination `011`, and `mov <dst>, crc` is source `100`. An IN that covers pin 8 consumes the mailbox bit.
+
+`HELPERCTRL` fields:
+
+| Bits | Meaning |
+| --- | --- |
+| `[0]` | enable |
+| `[1]` | NRZI |
+| `[2]` | low speed |
+| `[5:3]` | stuff count (0 = off) |
+| `[6]` | stuff on both levels |
+| `[10:8]` | D+ pin (D− is the next pin) |
+| `[31:16]` | clocks per bit, which must match the program's bit time |
+
+`CRC_WIDTH` and `CRC_POLY` set the CRC.
+
+Rules that were bugs once (each has a planted-bug check):
+
+- A write to pin 8, or a write of 1 to pin 9, stalls while a stuffed bit is on the line. A stuffed bit that is still pending goes out before an EOP (USB 2.0 8.3.5).
+- The decoder and unstuffer reset after every EOP and whenever listen is off. Otherwise a packet the SM cut off leaves a stale NRZI level behind.
+- Writing EOP while idle sends a bare EOP: the low-speed keep-alive (USB 2.0 11.8.4.1).
+- While the line driver is active it owns D+ and D−, and overrides the SM's own pin writes.
+
+### USB low-speed host (`programs/usb_host.pio`, `test/test_usb_host.py`)
+
+SM0 sends and SM1 receives. 32 instruction words can't hold both directions, so the MCU reloads an image for each kind of transaction:
+
+- IN: `usb_token` + `usb_in_receive`, 28 words
+- SETUP/OUT: `usb_out_send` + `usb_out_receive`, 30 words
+- bus reset: `usb_bus_reset`
+
+Hand-off between the two SMs uses IRQ 0 (SM0 → SM1, "listen now") and IRQ 2 (done, read by the MCU).
+
+Techniques worth knowing before changing these programs:
+
+- **CRC16 append:** `mov x, ~crc; mov osr, ::x; out null, 16`, then `out pins, 1` until `!osre`.
+- **IN receive loop:** it counts bits in x, which wraps past 0 after the first 16. `in x, 32` pushes the inverted count, and the MCU undoes the inversion.
+- **Time-out recovery:** the MCU forces instructions, then a JMP to the exported `listen` label. A forced instruction only runs while the SM is enabled.
+
+`UsbDevice` in the test is a device model with its own bit clock. It checks gaps and time-outs against USB 2.0 chapter 7, and the test runs a full enumeration against it (GET_DESCRIPTOR, SET_ADDRESS, SET_CONFIGURATION).
+
+`test_usb.py` is the older single-IN-transaction demo. It uses hand hex, and its ACK-gap measurement reads one bit short.
+
+### JTAG (`programs/jtag.pio`, `test/test_jtag.py`)
+
+Two instructions: OUT (TDI, TMS) with TCK low for 3 cycles, then IN TDO with TCK high for 2 cycles. TCK runs at clk/5 when CLKDIV is 1.
+
+The low time can't be shorter, because TDO changes on the TCK fall and needs 2 cycles through `sync2` before IN can sample it. For the same reason, the SPI program reads MISO one bit late at CLKDIV 1, and its tests run at CLKDIV 4.
 
 ### FIFO naming
 
@@ -82,9 +191,14 @@ The header comment states the execution rule. An instruction is issued on a `clk
 
 ## Known gaps before submission
 
-- PIO pins aren't on `uio` yet and `pins_oe` is unused, so bidirectional protocols such as I2C can't run, and pins are always driven.
-- `test/test_uart_tx.py` and `test/test_uart_rx.py` cover UART through the pins. SM1 has no TX test and SM0 has no RX test, and gate-level simulation hasn't been run.
+- Gate-level simulation and a timing run haven't been done. Yosys isn't installed; ask before installing it.
+- `info.yaml` still says 6x4 tiles. The competition brief (as of 2026-11-15) allows 8x4 for the March 2027 shuttle and says to set 8x4 there. Area hasn't been checked.
+- `irq_flags.v` lacks a final newline, which causes Verilator's `EOFNEWLINE` warning.
+- No JTAG-specific planted bugs exist yet in `check_tests_catch_bugs.py`.
+- The SPI CLKDIV 1 latency caveat (see JTAG above) isn't written up in `docs/`.
 
 ## Reference
 
-The RP2040 datasheet, chapter 3, is the behavioural spec. `docs/*.md` holds short per-instruction notes; `docs/info.md` is the Tiny Tapeout datasheet source.
+The RP2040 datasheet, chapter 3, is the behavioural spec for the PIO. The USB 2.0 specification is the spec for the USB helpers and the host program: chapter 7 covers timing and reset, chapter 8 covers packets, CRC and stuffing, and 11.8.4.1 covers keep-alive. Cite section numbers in comments. IEEE 1149.1 is the spec for the JTAG TAP model.
+
+`docs/*.md` holds short per-instruction notes. `docs/USB_work.md` covers the helper design, and `docs/info.md` is the Tiny Tapeout datasheet source.
