@@ -12,6 +12,7 @@ module line_receiver (
     input wire dp,                // D+ after sync2
     input wire dm,                // D- after sync2
     input wire enable,            // listen only while a reply is expected
+    input wire k_edges_only,      // re-centre on J->K edges only (CAN: recessive->dominant)
 
     output wire line,             // to the NRZI decoder: J = 1, K = 0
     output wire sample,           // one pulse mid-bit: w_pulse for the decoder and un-stuffer
@@ -30,7 +31,7 @@ wire is_j = low_speed ? (dm && !dp) : (dp && !dm);
 wire is_k = low_speed ? (dp && !dm) : (dm && !dp);
 
 // a data edge is J<->K only; going into or out of SE0 isn't one
-wire jk_edge = (is_j && !prev_j) || (is_k && prev_j);
+wire jk_edge = (is_j && !prev_j && !k_edges_only) || (is_k && prev_j);
 
 // the first K after idle J is the start of SYNC
 wire start = (state == IDLE) && is_k;

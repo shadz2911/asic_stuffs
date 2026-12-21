@@ -1,0 +1,112 @@
+; CAN programs (test/test_can.py, test/test_can_send.py). Sections are the Bosch CAN 2.0
+; spec, Part B.
+;   can_rx: receives frames and checks the CRC. 32 words.
+;   can_tx: sends frames, with arbitration and an ACK check. 20 words.
+; They don't fit in the 32-word instruction memory together, so load one at a time.
+;
+; Both need HELPERCTRL single-ended mode, stuff count 5 on both levels and no NRZI, plus
+; CRC_WIDTH 15 and CRC_POLY 0x4599 (3.2.1). TX = D+ pin, RX = the next pin. JMP pin 10
+; (bus idle), IN base 8.
+
+; Receiver.
+;   read 8: received bit, stuffed bits removed    read 9: a bit is ready
+;   read 10: bus idle      write 10: CRC enable   write 11: listen
+;   SET pins 10-11. IN shifts left (CAN is MSB first), autopush 32.
+;   OUT shifts right. Autopull is off, but the pull threshold must be 7: "OSR
+;   empty" then means the control field has already been read.
+;
+; To the MCU, per frame (all words right-aligned):
+;   header    standard: SOF, ID, RTR, IDE, r0, DLC (19 bits, so bit 18 is SOF = 0)
+;             extended: SOF, base ID, SRR, IDE, extended ID (32 bits, bit 18 is IDE = 1),
+;             then RTR, r1, r0, DLC in a second word
+;   body      data bytes and the 15 CRC bits, 32 bits per word, the rest in the last
+;   status    the CRC register: 0 = good
+; If the bus goes idle mid-frame (an error frame cut it off), the bits so far and a
+; status come early. The MCU sees too few words, or a status that isn't 0.
+;
+; Listen only: it doesn't ACK. A DLC above 8 isn't legal (3.2.1) and ends the same
+; way as a cut-off frame.
+.program can_rx
+.wrap_target
+    set pins, 0b00        ; stop listening: resets the receiver and unstuffer
+    wait 1 pin 2          ; bus idle
+    mov crc, null
+    set pins, 0b11        ; listen, CRC on
+    set x, 13             ; SOF, 11 ID bits, RTR (or SRR), IDE
+header:
+    wait 1 pin 1
+    in pins, 1
+    jmp x-- header
+    mov osr, isr
+    out y, 1              ; IDE
+    set x, 4              ; standard: r0 and DLC, 5 bits
+    jmp !y bits
+    set x, 16             ; extended: 17 + 8 (y is 1) = 25 bits, down to the DLC
+bits:                     ; receives x + 1 bits, then y more bytes
+    wait 1 pin 1
+    in pins, 1
+    jmp pin finish        ; bus idle: the frame was cut off
+    jmp x-- bits
+    set x, 7
+    jmp y-- bits
+    jmp !osre control     ; the control field hasn't been read yet
+finish:
+    push
+    mov isr, crc
+    push
+.wrap
+control:                  ; the last 7 bits are RTR, IDE or r1, r0, DLC in both formats
+    mov osr, isr
+    push
+    out y, 4              ; data bytes
+    out null, 2
+    out x, 1              ; RTR
+    jmp !x sized
+    set y, 0              ; a remote frame has no data, whatever its DLC (3.2.2)
+sized:
+    set x, 14             ; the CRC's 15 bits, plus y bytes
+    jmp bits
+
+; Transmitter. 50 cycles per bit.
+;   write 8: send a bit      write 9: end of frame      write 10: CRC enable
+;   read 10: bus idle        read 13: a sent bit didn't match the bus
+;   OUT pin 8, SET pins 9-10. OUT shifts left (MSB first), autopull 32.
+;
+; From the MCU, per frame: 7 bits of (n - 1), then n bits from SOF to the end of the
+; data, all MSB first and packed into words. At most 4 words, so a frame fits the FIFO.
+; The hardware adds the stuffed bits and the program adds the CRC.
+;
+; To the MCU, per frame: all the pins, rotated so that bit 0 is pin 8.
+;   bit 5       1 = lost arbitration, or a bit error (7.1): send the frame again
+;   bit 24 + N  pin N in the ACK slot. For the RX pin, 0 = acknowledged
+;
+; After a mismatch the hardware keeps TX recessive and the program still runs to the
+; end, which also takes the rest of the frame out of the FIFO.
+.program can_tx
+    set pins, 0b10        ; CRC on
+.wrap_target
+    out x, 7
+    mov crc, null
+    set y, 31
+    wait 1 pin 2          ; 9 recessive bits so far. A frame may start after 11 (3.2.5),
+gap:                      ; so wait 2 more
+    jmp pin quiet
+    jmp bit               ; another node has started: join in (3.2.5)
+quiet:
+    jmp y-- gap [1]
+bit:                      ; 50 cycles on both ways out of the loop
+    out pins, 1 [31]
+    jmp x-- more [14]
+    mov osr, crc          ; the CRC of every bit sent
+    out null, 17 [1]      ; it's 15 bits, so skip to its top one
+crc_bit:
+    out pins, 1 [31]
+    jmp !osre crc_bit [17]
+    set pins, 0b11 [31]   ; end of frame: sends the CRC delimiter
+    nop [31]
+    nop [17]
+    mov isr, pins         ; 82 cycles after the delimiter began: inside the ACK slot
+    push
+.wrap
+more:
+    jmp bit [2]

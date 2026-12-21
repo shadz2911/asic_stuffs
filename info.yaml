@@ -8,7 +8,7 @@ project:
   clock_hz:     50000000       # Clock frequency in Hz (or 0 if not applicable)
 
   # How many tiles your design occupies? A single tile is about 167x108 uM.
-  tiles: "6x4"          # Set by the competition rules
+  tiles: "8x4"          # Set by the competition rules
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
   top_module:  "tt_um_shadz2911_pio"
@@ -34,6 +34,7 @@ project:
     - "nrzi_encoder.v"
     - "nrzi_decoder.v"
     - "line_driver.v"
+    - "bit_monitor.v"
     - "line_receiver.v"
     - "crc_engine.v"
 

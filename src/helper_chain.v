@@ -14,6 +14,7 @@ module helper_chain (
     input wire helper_en,
     input wire nrzi_en,           // 0 = plain NRZ
     input wire low_speed,
+    input wire single_ended,      // 1 = one RX pin (dp_pin + 1), not a D+/D- pair (CAN)
     input wire [2:0] stuff_count, // 0 = no stuffing
     input wire both,
     input wire [2:0] dp_pin,      // D+ pin; D- is dp_pin + 1
@@ -37,7 +38,7 @@ module helper_chain (
 
     // To the SM
     output wire tx_hold,          // stall: a stuffed bit is on the line
-    output wire [4:0] rd_pins,    // helper pins 8-12 as the SM reads them
+    output wire [5:0] rd_pins,    // helper pins 8-13 as the SM reads them
     output wire [31:0] crc,
     output wire drv_dp,
     output wire drv_dm,
@@ -49,7 +50,8 @@ reg [15:0] stuff_timer;  // holds the SM for the rest of a stuffed bit's slot
 wire stuff_en = (stuff_count != 3'd0);
 
 // ---- Send ----
-wire st_out, st_stuff, enc_line, drv_new_packet;
+wire st_out, st_stuff, enc_line, drv_new_packet, drv_level, tx_mismatch;
+wire dp, dm;  // line levels as received
 wire in_stuff = stuff_en && st_stuff;
 // A pending stuffed bit also goes out on an EOP attempt (USB 2.0 8.3.5: stuff to the end)
 wire tx_pulse = (tx_slot || (eop_slot && in_stuff)) && (stuff_timer == 16'd0);
@@ -77,20 +79,46 @@ nrzi_encoder u_encoder (
     .enc       (enc_line)
 );
 
+// tx_line_bit is only valid during tx_pulse. NRZI holds its level in the encoder;
+// plain NRZ holds it here. Idles at 1 (recessive in CAN)
+reg nrz_line;
+always @(posedge clk) begin
+    if (!rst_n || drv_new_packet)
+        nrz_line <= 1'b1;
+    else if (tx_pulse)
+        nrz_line <= tx_line_bit;
+end
+
 line_driver u_driver (
     .clk       (clk),
     .rst_n     (rst_n),
     .low_speed (low_speed),
     .bit_period(bit_period),
-    .line      (nrzi_en ? enc_line : tx_line_bit),
+    .single_ended(single_ended),
+    .line      (nrzi_en ? enc_line : nrz_line),
     .w_pulse   (tx_pulse || eop_req),
     .sending   (tx_pulse),
     .send_eop  (eop_req),
-    .dp        (drv_dp),
+    .dp        (drv_level),
     .dm        (drv_dm),
     .oe        (drv_oe),
     .new_packet(drv_new_packet)
 );
+
+// Compare what we send with the bus
+bit_monitor u_monitor (
+    .clk       (clk),
+    .rst_n     (rst_n),
+    .enable    (helper_en && single_ended),
+    .bit_period(bit_period),
+    .w_pulse   (tx_pulse),
+    .start     (tx_pulse && !drv_oe),
+    .tx_level  (drv_level),
+    .rx_level  (dp),
+    .mismatch  (tx_mismatch)
+);
+// After a mismatch, stay recessive for the rest of the frame (CAN 2.0 B, arbitration)
+assign drv_dp = drv_level || tx_mismatch;
 
 // A stuffed bit takes the slot of the SM's stalled write, which retries every tick,
 // so hold the stall for a whole bit_period before the SM's bit can go out
@@ -110,19 +138,35 @@ wire [2:0] dm_pin = dp_pin + 3'd1;
 // so a packet cut off by the SM can't leave a stale line level behind
 wire rx_reset = rcv_end || !(helper_en && listen);
 
+assign dp = single_ended ? pins_in[dm_pin] : pins_in[dp_pin];
+assign dm = single_ended ? !dp             : pins_in[dm_pin];
+
 line_receiver u_receiver (
     .clk       (clk),
     .rst_n     (rst_n),
     .low_speed (low_speed),
     .bit_period(bit_period),
-    .dp        (pins_in[dp_pin]),
-    .dm        (pins_in[dm_pin]),
+    .dp        (dp),
+    .dm        (dm),
+    .k_edges_only(single_ended),
     .enable    (helper_en && listen),
     .line      (rcv_line),
     .sample    (rcv_sample),
     .end_packet(rcv_end),
     .active    (rcv_active)
 );
+
+// Bus idle: rx recessive for 9 bit times. The earliest start of frame comes after 10
+// (CAN 2.0 B 3.2.5). Runs even when not listening
+reg [19:0] counter_idle;
+wire [19:0] idle_limit = 20'd9 * {4'd0, bit_period};
+always @(posedge clk) begin
+    if (!rst_n || !dp)
+        counter_idle <= 20'd0;
+    else if (counter_idle < idle_limit)  // hold at the limit, so bus_idle stays high
+        counter_idle <= counter_idle + 20'd1;
+end
+wire bus_idle = helper_en && single_ended && (counter_idle >= idle_limit);
 
 nrzi_decoder u_decoder (
     .clk       (clk),
@@ -201,7 +245,8 @@ crc_engine u_crc (
 );
 
 // Pin 8: received bit, 9: bit ready or packet over, 10: packet over (EOP),
-// 11: packet in progress, 12: stuffing error in this packet
-assign rd_pins = {rx_error, rcv_active, eop_seen, rx_ready || eop_seen, rx_bit};
+// (single-ended: bus idle), 11: packet in progress, 12: stuffing error in this packet,
+// 13: a sent bit didn't match the bus (arbitration lost, or a bit error)
+assign rd_pins = {tx_mismatch, rx_error, rcv_active, single_ended ? bus_idle : eop_seen, rx_ready || eop_seen, rx_bit};
 
 endmodule

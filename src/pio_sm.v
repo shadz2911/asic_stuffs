@@ -104,13 +104,14 @@ module pio_sm (
   wire        helper_low_speed = helper_ctrl[2];
   wire [2:0]  stuff_count     = helper_ctrl[5:3];   // 0 = no stuffing
   wire        stuff_both      = helper_ctrl[6];
+  wire        single_ended    = helper_ctrl[7];     // CAN: TX on D+, RX on D+ + 1
   wire [2:0]  dp_pin          = helper_ctrl[10:8];  // D+; D- is the next pin up
   wire [15:0] bit_period      = helper_ctrl[31:16];
 
-  // Pins as the SM reads them: real pins 0-7, helper pins 8-12, the rest read 0
-  wire [4:0]  helper_rd;
+  // Pins as the SM reads them: real pins 0-7, helper pins 8-13, the rest read 0
+  wire [5:0]  helper_rd;
   wire [31:0] helper_crc;
-  wire [31:0] all_pins = {19'd0, helper_en ? helper_rd : 5'd0, pins_in};
+  wire [31:0] all_pins = {18'd0, helper_en ? helper_rd : 6'd0, pins_in};
 
 
   // SMx_SHIFTCTRL (see 3.5.4 Autopush and Autopull, 3.4.4 IN, 3.4.5 OUT)
@@ -234,7 +235,7 @@ module pio_sm (
     to_wait = 1'b0;
     wait_sum = in_base + instr_data[4:0];
     case (instr_data[6:5])
-      // pins 8-12 are the helper pins; 13+ read as 0
+      // pins 8-13 are the helper pins; 14+ read as 0
       2'b00: to_wait = all_pins[instr_data[4:0]] != instr_data[7];
       2'b01: to_wait = all_pins[wait_sum]        != instr_data[7];
       2'b10: to_wait = rdata_irq != instr_data[7];
@@ -408,12 +409,13 @@ module pio_sm (
   wire [31:0] out_count32 = {26'd0, out_count};                        // pins written (0..32)
 
   // ------------------------------------------------------------------
-  // Protocol helper chain, reached through helper pins 8-12
+  // Protocol helper chain, reached through helper pins 8-13
   //   write 8: send a bit (each attempt is one bit slot)  read 8: received bit
   //   write 9: 1 = send EOP                                read 9: bit ready or EOP seen
   //   write 10: CRC enable                                 read 10: EOP seen
   //   write 11: listen (receiver on)                       read 11: packet in progress
   //                                                        read 12: stuffing error
+  //                                                        read 13: sent bit didn't match the bus
   // ------------------------------------------------------------------
   wire is_set_pins = (instr_data[15:13] == 3'b111) && (instr_data[7:5] == 3'b000);
   wire is_out_pins = (instr_data[15:13] == 3'b011) && (instr_data[7:5] == 3'b000);
@@ -459,6 +461,7 @@ module pio_sm (
       .helper_en   (helper_en),
       .nrzi_en     (nrzi_en),
       .low_speed   (helper_low_speed),
+      .single_ended(single_ended),
       .stuff_count (stuff_count),
       .both        (stuff_both),
       .dp_pin      (dp_pin),
@@ -486,6 +489,7 @@ module pio_sm (
   );
 
   // While the line driver is active it owns D+ and D-, like side-set beats OUT
+  // (single-ended: only the TX pin, because the next one is RX)
   reg [7:0] pins_out_m, pins_oe_m;
   integer pm;
   always @(*) begin
@@ -496,7 +500,7 @@ module pio_sm (
         pins_out_m[pm] = helper_dp;
         pins_oe_m[pm] = 1'b1;
       end
-      if (helper_en && helper_oe && (pm == {29'd0, dp_pin} + 1)) begin
+      if (helper_en && helper_oe && !single_ended && (pm == {29'd0, dp_pin} + 1)) begin
         pins_out_m[pm] = helper_dm;
         pins_oe_m[pm] = 1'b1;
       end
@@ -667,7 +671,7 @@ module pio_sm (
   end
 
   assign instr_addr = pc;       // fetch address is the pc (combinational instruction memory read)
-  assign tx_pop     = clkdiv_tick && (delay_cnt == 0) && !tx_empty && ((is_pull&&!pull_skip)||ap_refill);
+  assign tx_pop     = clkdiv_tick && (delay_cnt == 0) && !stall && !tx_empty && ((is_pull&&!pull_skip)||ap_refill);
   assign pins_out   = pins_out_m;
   assign pins_oe    = pins_oe_m;
 
@@ -678,6 +682,6 @@ module pio_sm (
                    push_thresh, in_shift_right, autopush,
                    // reserved / unsupported register bits
                    clkdiv[7:0], execctrl[31], execctrl[23:17], execctrl[6:0], shiftctrl[31:30],
-                   shiftctrl[15:0], helper_ctrl[15:11], helper_ctrl[7], 1'b0};
+                   shiftctrl[15:0], helper_ctrl[15:11], 1'b0};
 
 endmodule
