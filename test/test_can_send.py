@@ -59,6 +59,7 @@ class Listener:
     def __init__(self, bus, period=BIT_PERIOD, ack=True):
         self.bus, self.period, self.ack = bus, period, ack
         self.frames, self.gaps, self.edges = [], [], []  # gaps: recessive clks before each SOF
+        self.acked = []              # one per good frame: was the ACK slot dominant
         cocotb.start_soon(self._run())
 
     async def _clk(self):
@@ -108,7 +109,8 @@ class Listener:
             await self._clk()
         if self.ack:
             self.bus.drive("ack", 0)
-        for _ in range(self.period):
+        self.acked.append(await self._sample() == 0)
+        while self.phase != 0:
             await self._clk()
         self.bus.drive("ack", 1)
         for _ in range(8):
@@ -159,17 +161,16 @@ class Contender(CanNode):
 class TxMcu:
     """The MCU side: loads the program, packs frames into words, reads back the status."""
 
-    def __init__(self, dut, host, bit_period):
-        self.dut, self.host, self.bit_period = dut, host, bit_period
+    def __init__(self, dut, host, bit_period, sample_point=0):
+        self.dut, self.host, self.bit_period, self.sample_point = dut, host, bit_period, sample_point
 
-    async def start(self):
+    async def configure(self):
         for offset, word in enumerate(PROGRAM["words"]):
-            await self.host.write(ADDR_INSTR + offset, word)
+            await self.host.write(ADDR_INSTR + offset, 1 << 16 | word)  # SM0's memory only
         for register, value in [(CLKDIV, (self.bit_period // PROGRAM_TICKS_PER_BIT) << 16), (EXECCTRL, EXECCTRL_TX),
                                 (SHIFTCTRL, SHIFTCTRL_TX), (PINCTRL, PINCTRL_TX), (PINDIRS_INIT, 1 << PIN_TX),
-                                (HELPERCTRL, helper_ctrl(self.bit_period)), (CRC_WIDTH, 15), (CRC_POLY, 0x4599)]:
+                                (HELPERCTRL, helper_ctrl(self.bit_period, self.sample_point)), (CRC_WIDTH, 15), (CRC_POLY, 0x4599)]:
             await self.host.write(SM0 + register, value)
-        await self.host.write(ADDR_CTRL, 0x1)
 
     async def queue(self, frame):
         bits = frame.bits()[:-15]
@@ -192,12 +193,13 @@ class TxMcu:
         return await self.status()
 
 
-async def start(dut, bit_period=BIT_PERIOD, ack=True, delay=LOOP_DELAY):
+async def start(dut, bit_period=BIT_PERIOD, ack=True, delay=LOOP_DELAY, sample_point=0):
     host = await reset_chip(dut, HALF_PERIOD)
     bus = TxBus(dut, delay)
     listener = Listener(bus, bit_period, ack)
-    mcu = TxMcu(dut, host, bit_period)
-    await mcu.start()
+    mcu = TxMcu(dut, host, bit_period, sample_point)
+    await mcu.configure()
+    await host.write(ADDR_CTRL, 0x1)
     return bus, listener, mcu
 
 
@@ -252,7 +254,7 @@ async def test_heavy_stuffing_and_exact_bit_times(dut):
         listener.edges.clear()
         assert await mcu.send(frame) == NO_ACK
         await settle(dut, listener, number + 1)
-        assert {(edge - listener.edges[0]) % BIT_PERIOD for edge in listener.edges} == {0}
+        assert {round(edge - listener.edges[0]) % BIT_PERIOD for edge in listener.edges} == {0}
     assert listener.frames == frames
 
 
@@ -264,6 +266,17 @@ async def test_stuffed_bit_as_the_next_word_is_pulled(dut):
     assert await mcu.send(frame) == SENT
     await settle(dut, listener, 1)
     assert listener.frames == [frame]
+
+
+@cocotb.test()
+async def test_long_loop_delay_with_late_sampling(dut):
+    """RXD is 31 clks behind TXD: too late for the default compare at 5/8, in time for 12/16."""
+    _, listener, mcu = await start(dut, ack=False, delay=31, sample_point=12)
+    frames = [random_frame(4), random_frame(8)]
+    for frame in frames:
+        assert await mcu.send(frame) == NO_ACK  # and not LOST
+    await settle(dut, listener, 2)
+    assert listener.frames == frames
 
 
 @cocotb.test()
@@ -295,6 +308,7 @@ async def test_back_to_back_frames_keep_the_intermission(dut):
 # (chip's frame, the frame that beats it)
 WINNERS = {
     "lower_id": (Frame(0x2A5, b"\x11"), Frame(0x2A4, b"\x22\x33")),
+    "a_much_shorter_frame": (Frame(0x2A5, b"\x5a" * 8), Frame(0x2A4)),
     "last_bits_after_stuffing": (Frame(0x001, b"\x11"), Frame(0x000, b"\x22")),
     "data_beats_remote": (Frame(0x123, remote=True, dlc=1), Frame(0x123, b"\x44")),
     "standard_beats_extended": (Frame(0x123 << 18, b"\x11", extended=True), Frame(0x123, b"\x55")),

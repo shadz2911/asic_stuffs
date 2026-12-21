@@ -7,7 +7,7 @@ module bit_monitor (
     input wire rst_n,
 
     input wire enable,            // config: single-ended (CAN) mode is on
-    input wire [15:0] bit_period, // config: clocks per bit
+    input wire [15:0] compare_at, // config: clocks from w_pulse to the compare
 
     input wire w_pulse,           // one pulse per bit slot, stuffed bits included
     input wire start,             // this w_pulse is the first bit of a frame
@@ -28,7 +28,7 @@ always @(posedge clk) begin
     end else begin
         if (w_pulse) begin
             if (start) mismatch_hold <= 1'b0;
-            counter <= (bit_period >> 1) + (bit_period >> 3);
+            counter <= compare_at;
             counting <= 1'b1;
         end else if (counting && (counter == 16'd0) && !mismatch_hold) begin
             mismatch_hold <= tx_level != rx_level;

@@ -19,7 +19,7 @@ module tt_um_shadz2911_pio #(
     input  wire       rst_n     // reset_n - low to reset
 );
 
-  // Two state machines sharing one instruction memory, like the RP2040:
+  // Two state machines, each with its own instruction memory:
   //   SM0 = UART TX (programs/uart_tx.pio,      words 0..3) -> uio[0]
   //   SM1 = UART RX (programs/uart_rx_mini.pio, words 4..7) <- uio[1]
   // Each SM has its own TX and RX FIFO. No host interface yet, so the system
@@ -58,7 +58,7 @@ module tt_um_shadz2911_pio #(
   wire        host_miso;
 
   // ---- Host interface: host_regs -> rest of the chip ----
-  wire        mem_we;
+  wire        sm0_mem_we, sm1_mem_we;
   wire [4:0]  mem_waddr;
   wire [15:0] mem_wdata;
   wire        host_sm0_tx_push;
@@ -74,6 +74,7 @@ module tt_um_shadz2911_pio #(
   wire [7:0]  sm0_pindirs_init, sm1_pindirs_init;
   wire [15:0] sm0_instr_forced, sm1_instr_forced;
   wire        sm0_instr_exec, sm1_instr_exec;
+  wire        sm0_can_sending, sm1_can_sending;
   wire [31:0] sm0_helper_ctrl, sm1_helper_ctrl, sm0_crc_poly, sm1_crc_poly;
   wire [5:0]  sm0_crc_width, sm1_crc_width;
 
@@ -108,7 +109,8 @@ module tt_um_shadz2911_pio #(
       .rdata      (host_rdata),
       .clear_irq  (host_clear_irq),
       .rdata_irq  (host_flags_irq),
-      .mem_we     (mem_we),
+      .sm0_mem_we (sm0_mem_we),
+      .sm1_mem_we (sm1_mem_we),
       .mem_waddr  (mem_waddr),
       .mem_wdata  (mem_wdata),
       .sm0_tx_push(host_sm0_tx_push),
@@ -157,15 +159,24 @@ module tt_um_shadz2911_pio #(
 
   instr_mem #(
       .INIT_FILE(PROGRAM_HEX)
-  ) u_instr_mem (
-      .clk   (clk),
-      .we    (mem_we),          // TODO: program loader (not decided)
-      .waddr (mem_waddr),
-      .wdata (mem_wdata),
-      .raddr0(sm0_instr_addr),
-      .rdata0(sm0_instr_data),
-      .raddr1(sm1_instr_addr),
-      .rdata1(sm1_instr_data)
+  ) u_sm0_instr_mem (
+      .clk  (clk),
+      .we   (sm0_mem_we),
+      .waddr(mem_waddr),
+      .wdata(mem_wdata),
+      .raddr(sm0_instr_addr),
+      .rdata(sm0_instr_data)
+  );
+
+  instr_mem #(
+      .INIT_FILE(PROGRAM_HEX)
+  ) u_sm1_instr_mem (
+      .clk  (clk),
+      .we   (sm1_mem_we),
+      .waddr(mem_waddr),
+      .wdata(mem_wdata),
+      .raddr(sm1_instr_addr),
+      .rdata(sm1_instr_data)
   );
 
   // ---------------- SM0: UART TX ----------------
@@ -206,6 +217,8 @@ module tt_um_shadz2911_pio #(
       .helper_ctrl(sm0_helper_ctrl),
       .crc_width (sm0_crc_width),
       .crc_poly  (sm0_crc_poly),
+      .can_sending  (sm0_can_sending),
+      .other_sending(sm1_can_sending),
       .instr_addr(sm0_instr_addr),
       .instr_mem (sm0_instr_data),
       .instr_forced(sm0_instr_forced),
@@ -265,6 +278,8 @@ module tt_um_shadz2911_pio #(
       .helper_ctrl(sm1_helper_ctrl),
       .crc_width (sm1_crc_width),
       .crc_poly  (sm1_crc_poly),
+      .can_sending  (sm1_can_sending),
+      .other_sending(sm0_can_sending),
       .instr_addr(sm1_instr_addr),
       .instr_mem (sm1_instr_data),
       .instr_forced(sm1_instr_forced),

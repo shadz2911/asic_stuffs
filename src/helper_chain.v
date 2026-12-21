@@ -15,10 +15,12 @@ module helper_chain (
     input wire nrzi_en,           // 0 = plain NRZ
     input wire low_speed,
     input wire single_ended,      // 1 = one RX pin (dp_pin + 1), not a D+/D- pair (CAN)
+    input wire ack_en,            // CAN: acknowledge good frames
     input wire [2:0] stuff_count, // 0 = no stuffing
     input wire both,
     input wire [2:0] dp_pin,      // D+ pin; D- is dp_pin + 1
     input wire [15:0] bit_period, // clocks per bit: must match the program's bit time
+    input wire [3:0] sample_point, // where to sample a bit, in 1/16ths. 0 = the middle
     input wire [5:0] crc_width,
     input wire [31:0] crc_poly,
 
@@ -35,11 +37,13 @@ module helper_chain (
     input wire crc_load,          // mov crc, <src>
     input wire [31:0] crc_load_val,
     input wire [7:0] pins_in,
+    input wire other_sending,     // the other SM is sending a CAN frame, so don't ACK it
 
     // To the SM
     output wire tx_hold,          // stall: a stuffed bit is on the line
     output wire [5:0] rd_pins,    // helper pins 8-13 as the SM reads them
     output wire [31:0] crc,
+    output wire can_sending,      // sending a CAN frame, and arbitration isn't lost
     output wire drv_dp,
     output wire drv_dm,
     output wire drv_oe
@@ -49,8 +53,15 @@ reg crc_en, listen, rx_bit, rx_ready, eop_seen, rx_error;
 reg [15:0] stuff_timer;  // holds the SM for the rest of a stuffed bit's slot
 wire stuff_en = (stuff_count != 3'd0);
 
+// Clocks from the start of a bit to its sample
+wire [19:0] scaled_period = bit_period * sample_point;
+wire _unused = &{scaled_period[3:0], 1'b0};
+wire [15:0] sample_at = (sample_point == 4'd0) ? (bit_period >> 1) : scaled_period[19:4];
+// Our own bit comes back late through the transceiver, so by default compare at 5/8
+wire [15:0] compare_at = (sample_point == 4'd0) ? (bit_period >> 1) + (bit_period >> 3) : sample_at;
+
 // ---- Send ----
-wire st_out, st_stuff, enc_line, drv_new_packet, drv_level, tx_mismatch;
+wire st_out, st_stuff, enc_line, drv_new_packet, drv_level, line_oe, tx_mismatch, ack;
 wire dp, dm;  // line levels as received
 wire in_stuff = stuff_en && st_stuff;
 // A pending stuffed bit also goes out on an EOP attempt (USB 2.0 8.3.5: stuff to the end)
@@ -101,7 +112,7 @@ line_driver u_driver (
     .send_eop  (eop_req),
     .dp        (drv_level),
     .dm        (drv_dm),
-    .oe        (drv_oe),
+    .oe        (line_oe),
     .new_packet(drv_new_packet)
 );
 
@@ -110,15 +121,17 @@ bit_monitor u_monitor (
     .clk       (clk),
     .rst_n     (rst_n),
     .enable    (helper_en && single_ended),
-    .bit_period(bit_period),
+    .compare_at(compare_at),
     .w_pulse   (tx_pulse),
-    .start     (tx_pulse && !drv_oe),
+    .start     (tx_pulse && !line_oe),
     .tx_level  (drv_level),
     .rx_level  (dp),
     .mismatch  (tx_mismatch)
 );
 // After a mismatch, stay recessive for the rest of the frame (CAN 2.0 B, arbitration)
-assign drv_dp = drv_level || tx_mismatch;
+assign drv_dp = (drv_level || tx_mismatch) && !ack;
+assign drv_oe = line_oe || ack;
+assign can_sending = helper_en && single_ended && line_oe && !tx_mismatch;
 
 // A stuffed bit takes the slot of the SM's stalled write, which retries every tick,
 // so hold the stall for a whole bit_period before the SM's bit can go out
@@ -132,7 +145,7 @@ always @(posedge clk) begin
 end
 
 // ---- Receive ----
-wire rcv_line, rcv_sample, rcv_end, rcv_active, dec_bit, us_out, us_valid, us_error;
+wire rcv_line, rcv_sample, rcv_end, rcv_active, dec_bit, us_out, us_valid, us_error, us_stuff_next;
 wire [2:0] dm_pin = dp_pin + 3'd1;
 // Decoder and un-stuffer start fresh after an EOP, and also whenever we aren't listening,
 // so a packet cut off by the SM can't leave a stale line level behind
@@ -149,6 +162,7 @@ line_receiver u_receiver (
     .dp        (dp),
     .dm        (dm),
     .k_edges_only(single_ended),
+    .sample_at (sample_at),
     .enable    (helper_en && listen),
     .line      (rcv_line),
     .sample    (rcv_sample),
@@ -189,7 +203,22 @@ bit_unstuffer u_unstuffer (
     .w_pulse    (rcv_sample && stuff_en),
     .out        (us_out),
     .valid      (us_valid),
-    .error      (us_error)
+    .error      (us_error),
+    .stuff_next (us_stuff_next)
+);
+
+// ACK a frame that ends with a good CRC and no stuffing error, unless this chip sent it
+ack_driver u_ack (
+    .clk       (clk),
+    .rst_n     (rst_n),
+    .enable    (helper_en && single_ended && ack_en),
+    .bit_period(bit_period),
+    .sample_at (sample_at),
+    .sample    (rcv_sample),
+    .frame_end (listen && listen_wr && !listen_val),
+    .frame_ok  ((crc == 32'd0) && !rx_error && !other_sending),
+    .stuff_next(us_stuff_next),
+    .ack       (ack)
 );
 
 wire rx_valid = stuff_en ? us_valid : rcv_sample;

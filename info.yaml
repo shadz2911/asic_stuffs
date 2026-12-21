@@ -35,6 +35,7 @@ project:
     - "nrzi_decoder.v"
     - "line_driver.v"
     - "bit_monitor.v"
+    - "ack_driver.v"
     - "line_receiver.v"
     - "crc_engine.v"
 

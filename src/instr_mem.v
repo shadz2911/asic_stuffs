@@ -5,9 +5,9 @@
 
 `default_nettype none
 
-// PIO instruction memory: 32 x 16-bit, shared by both state machines, as on the
-// RP2040 (see 3.2 Programmer's Model). One write port, two combinational read
-// ports so each state machine can fetch the instruction at its own pc every cycle.
+// PIO instruction memory: 32 x 16-bit, one per state machine (the RP2040 shares one,
+// see 3.2 Programmer's Model). One write port and one combinational read port, so the
+// state machine can fetch the instruction at its pc every cycle.
 module instr_mem #(
     // Hex image loaded in simulation only (scripts/assemble.py output). "" = zeroed.
     /* verilator lint_off UNUSEDPARAM */
@@ -21,13 +21,9 @@ module instr_mem #(
     input  wire [4:0]  waddr,
     input  wire [15:0] wdata,
 
-    // Read port 0 (state machine 0)
-    input  wire [4:0]  raddr0,
-    output wire [15:0] rdata0,
-
-    // Read port 1 (state machine 1)
-    input  wire [4:0]  raddr1,
-    output wire [15:0] rdata1
+    // Read port
+    input  wire [4:0]  raddr,
+    output wire [15:0] rdata
 );
 
   // Storage. Declared now because the SIM preload below needs it.
@@ -38,8 +34,7 @@ module instr_mem #(
     if (we) mem[waddr] <= wdata;
   end
 
-  assign rdata0 = mem[raddr0];
-  assign rdata1 = mem[raddr1];
+  assign rdata = mem[raddr];
 
 `ifdef SIM
   // Simulation-only preload, since there is no loader yet.

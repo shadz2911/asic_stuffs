@@ -46,6 +46,9 @@ module pio_sm (
     input  wire [31:0] helper_ctrl,
     input  wire [5:0]  crc_width,
     input  wire [31:0] crc_poly,
+    // CAN: lets the receiving SM see that this chip is the sender
+    output wire        can_sending,
+    input  wire        other_sending,
 
     // Instruction fetch
     output wire [4:0]  instr_addr,   // = pc
@@ -106,6 +109,8 @@ module pio_sm (
   wire        stuff_both      = helper_ctrl[6];
   wire        single_ended    = helper_ctrl[7];     // CAN: TX on D+, RX on D+ + 1
   wire [2:0]  dp_pin          = helper_ctrl[10:8];  // D+; D- is the next pin up
+  wire        ack_en          = helper_ctrl[11];    // CAN: acknowledge good frames
+  wire [3:0]  sample_point    = helper_ctrl[15:12]; // in 1/16ths of a bit, 0 = the middle
   wire [15:0] bit_period      = helper_ctrl[31:16];
 
   // Pins as the SM reads them: real pins 0-7, helper pins 8-13, the rest read 0
@@ -462,10 +467,12 @@ module pio_sm (
       .nrzi_en     (nrzi_en),
       .low_speed   (helper_low_speed),
       .single_ended(single_ended),
+      .ack_en      (ack_en),
       .stuff_count (stuff_count),
       .both        (stuff_both),
       .dp_pin      (dp_pin),
       .bit_period  (bit_period),
+      .sample_point(sample_point),
       .crc_width   (crc_width),
       .crc_poly    (crc_poly),
       .tx_slot     (tx_slot),
@@ -480,9 +487,11 @@ module pio_sm (
       .crc_load    (completes && is_mov && (instr_data[7:5] == 3'b011)),  // mov crc, <src>
       .crc_load_val(mov_val),
       .pins_in     (pins_in),
+      .other_sending(other_sending),
       .tx_hold     (helper_hold),
       .rd_pins     (helper_rd),
       .crc         (helper_crc),
+      .can_sending (can_sending),
       .drv_dp      (helper_dp),
       .drv_dm      (helper_dm),
       .drv_oe      (helper_oe)
@@ -682,6 +691,6 @@ module pio_sm (
                    push_thresh, in_shift_right, autopush,
                    // reserved / unsupported register bits
                    clkdiv[7:0], execctrl[31], execctrl[23:17], execctrl[6:0], shiftctrl[31:30],
-                   shiftctrl[15:0], helper_ctrl[15:11], 1'b0};
+                   shiftctrl[15:0], 1'b0};
 
 endmodule

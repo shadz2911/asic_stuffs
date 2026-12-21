@@ -12,7 +12,8 @@ module host_regs (
     output reg [31:0] rdata,
 
     // Imem write port
-    output wire mem_we,
+    output wire sm0_mem_we,
+    output wire sm1_mem_we,
     output wire [4:0] mem_waddr,
     output wire [15:0] mem_wdata,
 
@@ -83,7 +84,9 @@ wire write_req, read_req;
 assign write_req = req && we;
 assign read_req = req && !we;
 
-assign mem_we = write_req && (addr[6:5] == 2'b00);
+wire mem_write = write_req && (addr[6:5] == 2'b00);
+assign sm0_mem_we = mem_write && !wdata[17];
+assign sm1_mem_we = mem_write && !wdata[16];
 assign mem_waddr = addr[4:0];
 assign mem_wdata = wdata[15:0];
 

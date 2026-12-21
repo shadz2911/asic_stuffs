@@ -39,9 +39,9 @@ SHIFTCTRL_CAN = (7 << 25) | (1 << 19) | (1 << 16)  # pull threshold 7, OUT right
 PINCTRL_CAN = (2 << 26) | (8 << 15) | (10 << 5)    # SET pins 10-11, IN base 8
 
 
-def helper_ctrl(bit_period):
+def helper_ctrl(bit_period, sample_point=0):
     # enable, stuff after 5 bits of either level, single-ended, no NRZI
-    return (bit_period << 16) | (PIN_TX << 8) | (1 << 7) | (1 << 6) | (5 << 3) | 1
+    return (bit_period << 16) | (sample_point << 12) | (PIN_TX << 8) | (1 << 7) | (1 << 6) | (5 << 3) | 1
 
 
 def to_bits(value, width):
@@ -177,19 +177,21 @@ class CanNode:
 
 
 class CanMcu:
-    """The MCU side: loads the program and turns its words back into frames."""
+    """The MCU side: loads the program into one SM and turns its words back into frames."""
 
-    def __init__(self, dut, host, bit_period):
-        self.dut, self.host, self.bit_period = dut, host, bit_period
-        self.buffer, self.last_word, self.lost = [], 0, False
+    def __init__(self, dut, host, bit_period, sm=0, ack=False, sample_point=0):
+        self.dut, self.host, self.bit_period, self.ack = dut, host, bit_period, ack
+        self.sample_point = sample_point
+        self.base, self.rx_empty, self.memory = SM0 + 0x10 * sm, FSTAT_SM0_RX_EMPTY << sm, 1 << (16 + sm)
+        self.buffer, self.last_word, self.lost, self.last_status = [], 0, False, None
 
     async def configure(self):
         for offset, word in enumerate(PROGRAM["words"]):
-            await self.host.write(ADDR_INSTR + offset, word)
+            await self.host.write(ADDR_INSTR + offset, self.memory | word)  # this SM's memory only
         for register, value in [(EXECCTRL, EXECCTRL_CAN), (SHIFTCTRL, SHIFTCTRL_CAN), (PINCTRL, PINCTRL_CAN),
-                                (PINDIRS_INIT, 1 << PIN_TX), (HELPERCTRL, helper_ctrl(self.bit_period)),
+                                (HELPERCTRL, helper_ctrl(self.bit_period, self.sample_point) | self.ack << 11),
                                 (CRC_WIDTH, 15), (CRC_POLY, 0x4599)]:
-            await self.host.write(SM0 + register, value)
+            await self.host.write(self.base + register, value)
 
     async def enable(self):
         await self.host.write(ADDR_CTRL, 0x1)
@@ -211,9 +213,11 @@ class CanMcu:
         header = to_bits(words[0], 32) + to_bits(words[1], 7) if extended else to_bits(words[0], 19)
         body = [bit for word in words[1 + extended:-2 + used] for bit in to_bits(word, 32)]
         body += to_bits(words[used - 2] & ((1 << rest) - 1), rest)
-        # A bad status is enough to reject a frame. After one, the MCU has lost its place in
-        # the words, so it checks the CRC itself until it finds a good frame again.
-        if words[used - 1] != 0 or (self.lost and crc15(header + body[:-15]) != to_int(body[-15:])):
+        # The words of a cut-off frame can run into the next frame's and still end in a good
+        # status, so the MCU always checks the CRC itself as well.
+        good_crc = crc15(header + body[:-15]) == to_int(body[-15:])
+        self.last_status = words[used - 1]
+        if self.last_status != 0 or not good_crc:
             return 1, None
         frame_id = to_int(header[1:12] + (header[14:32] if extended else []))
         data = bytes(to_int(body[i:i + 8]) for i in range(0, len(body) - 15, 8))
@@ -231,8 +235,8 @@ class CanMcu:
                 was_lost, self.lost = self.lost, frame is None
                 if frame or not was_lost:
                     return frame
-            elif not await self.host.read(ADDR_FSTAT) & FSTAT_SM0_RX_EMPTY:
-                self.buffer.append(await self.host.read(SM0 + RXF))
+            elif not await self.host.read(ADDR_FSTAT) & self.rx_empty:
+                self.buffer.append(await self.host.read(self.base + RXF))
                 self.last_word = CanNode._now()
         raise AssertionError(f"no frame from the chip; words left over: {[hex(word) for word in self.buffer]}")
 
@@ -240,11 +244,11 @@ class CanMcu:
         return [await self.receive() for _ in range(count)]
 
 
-async def start(dut, bit_period=BIT_PERIOD, sender_period=None, slow_rise=0):
+async def start(dut, bit_period=BIT_PERIOD, sender_period=None, slow_rise=0, sample_point=0):
     """-> (bus, sender, mcu), with the chip listening on an idle bus."""
     host = await reset_chip(dut, HALF_PERIOD)
     bus = CanBus(dut, slow_rise)
-    mcu = CanMcu(dut, host, bit_period)
+    mcu = CanMcu(dut, host, bit_period, sample_point=sample_point)
     await mcu.configure()
     await mcu.enable()
     sender = CanNode(bus, sender_period or bit_period)
@@ -313,6 +317,14 @@ async def test_slow_recessive_edges(dut):
 
 
 @cocotb.test()
+@cocotb.parametrize(sender_period=[49.25, 50.75])
+async def test_sampling_at_75_percent(dut, sender_period):
+    """Recessive edges 32 clks late: a mid-bit sample (25) would miss them, 12/16 (37) doesn't. Clocks still 1.5% off."""
+    await check(dut, [Frame(0x3FF, b"\xff" * 8), Frame(0x155, b"\x55" * 8), random_frame(8)],
+                sender_period=sender_period, slow_rise=32 if sender_period < 50 else 0, sample_point=12)
+
+
+@cocotb.test()
 @cocotb.parametrize(cut_at=[8, 25, 60])
 async def test_error_frame_then_retransmission(dut, cut_at):
     """A frame cut off by an error flag is reported as bad, and its retransmission isn't missed."""
@@ -339,7 +351,9 @@ async def test_bad_crc_is_rejected(dut):
         await sender.send(frame)
 
     cocotb.start_soon(traffic())
-    assert await mcu.receive_all(2) == [None, frame]
+    assert await mcu.receive() is None
+    assert mcu.last_status != 0  # the chip noticed, not just the MCU
+    assert await mcu.receive() == frame
 
 
 @cocotb.test()

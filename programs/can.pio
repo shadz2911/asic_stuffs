@@ -2,11 +2,13 @@
 ; spec, Part B.
 ;   can_rx: receives frames and checks the CRC. 32 words.
 ;   can_tx: sends frames, with arbitration and an ACK check. 20 words.
-; They don't fit in the 32-word instruction memory together, so load one at a time.
+; For a full node, run can_tx on SM0 and can_rx on SM1, each in its own memory. Give SM1
+; PINDIRS_INIT 0: it only drives TX to acknowledge, and it wins over SM0 when it does.
 ;
 ; Both need HELPERCTRL single-ended mode, stuff count 5 on both levels and no NRZI, plus
 ; CRC_WIDTH 15 and CRC_POLY 0x4599 (3.2.1). TX = D+ pin, RX = the next pin. JMP pin 10
-; (bus idle), IN base 8.
+; (bus idle), IN base 8. HELPERCTRL[15:12] sets the sample point in 1/16ths of a bit
+; (0 = the middle); 12 suits longer buses.
 
 ; Receiver.
 ;   read 8: received bit, stuffed bits removed    read 9: a bit is ready
@@ -24,8 +26,9 @@
 ; If the bus goes idle mid-frame (an error frame cut it off), the bits so far and a
 ; status come early. The MCU sees too few words, or a status that isn't 0.
 ;
-; Listen only: it doesn't ACK. A DLC above 8 isn't legal (3.2.1) and ends the same
-; way as a cut-off frame.
+; With HELPERCTRL[11] set, the hardware ACKs a good frame when the program stops
+; listening, so that has to happen before the CRC delimiter's sample point.
+; A DLC above 8 isn't legal (3.2.1) and ends the same way as a cut-off frame.
 .program can_rx
 .wrap_target
     set pins, 0b00        ; stop listening: resets the receiver and unstuffer

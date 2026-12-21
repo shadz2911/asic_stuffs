@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-An RP2040-PIO-style programmable protocol emulator ASIC for the Jane Street competition, built on the Tiny Tapeout IHP CMOS5L Verilog template. The chip must be reprogrammable after fabrication. Programs exist and are tested in simulation for UART, SPI, I2C, JTAG and a USB low-speed host (enumeration included). Submission deadline: 2027-01-18. Verification methodology is judged.
+An RP2040-PIO-style programmable protocol emulator ASIC for the Jane Street competition, built on the Tiny Tapeout IHP CMOS5L Verilog template. The chip must be reprogrammable after fabrication. Programs exist and are tested in simulation for UART, SPI, I2C, JTAG, SWD, PS/2, a USB low-speed host (enumeration included) and a CAN 2.0 node (send, arbitrate, receive, ACK). Submission deadline: 2027-01-18. Verification methodology is judged.
 
 Work happens on `sa-dev-branch`; `cmos5l` is the CMOS5L integration branch. Don't merge into `main`, because its workflow files conflict.
 
@@ -23,8 +23,8 @@ make -B GATES=yes                                    # gate-level; needs PDK_ROO
 ```
 
 - `PYTHONPATH=` clears a ROS path on the main dev machine that otherwise injects a pytest plugin and prints a misleading traceback.
-- `COCOTB_TEST_FILTER` passes through a shell, so parentheses and pipes in the regex break the command.
-- The full suite (142 tests in 11 modules, listed in `COCOTB_TEST_MODULES`) takes about 8 minutes. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
+- `COCOTB_TEST_FILTER` passes through a shell, so parentheses and pipes in the regex break the command. It searches the whole name, module included (`test_spi.test_...`).
+- The full suite (216 tests in 16 modules, listed in `COCOTB_TEST_MODULES`) takes 10 to 20 minutes. To run one module, pass it as a make argument (`make -B COCOTB_TEST_MODULES=test_can`), because an environment variable doesn't override the Makefile. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
 - `python3 scripts/check_tests_catch_bugs.py` (venv active, from anywhere) adds known bugs to temporary copies of the repo and reports any the tests miss. Add a bug to its list when adding a feature. An entry can carry a fifth field, its own `COCOTB_TEST_FILTER`, so that it only runs the tests that should catch it. A full run takes about an hour. Don't edit `src/` while it runs, because it copies the repo when each bug starts.
 - `test/test_bit_stuffing.py` with `tb_bit_stuffing.v` and `Makefile.helpers` is a separate unit bench for the stuffer, unstuffer and bit counter: `PYTHONPATH= make -B -f Makefile.helpers`.
 - Failing tests made local `make` runs exit non-zero, but the template's CI comment says not to rely on that, so CI also runs `grep failure results.xml`. Read the `TESTS=` summary.
@@ -54,7 +54,7 @@ GDS hardening runs in the `gds` GitHub Action (`TinyTapeout/tt-gds-action@ihp-cm
 
 - two `pio_sm` instances, each with its own `helper_chain` inside it
 - one TX and one RX `fifo` per SM
-- one `instr_mem` with a read port per SM
+- one 32-word `instr_mem` per SM (the RP2040 shares one)
 - the shared `irq_flags`
 - `pin_mux`
 - the host interface (`host_spi` + `host_regs`)
@@ -63,7 +63,7 @@ Pins:
 
 - Host SPI: `ui_in[7:5]` = SCK, CS_n, MOSI; `uo_out[7]` = MISO. The rest of `uo_out` is 0.
 - PIO pin N is `uio[N]`, for N = 0 to 7. All of `uio_in` goes through one `sync2`.
-- Outputs: `pin_mux` combines both SMs' pins, and the higher-numbered SM wins where both drive a pin. `uio_oe` is the combined pindirs XOR `OE_INVERT`.
+- Outputs: `pin_mux` combines both SMs' pins, and the higher-numbered SM wins where both drive a pin (a CAN node relies on this for its ACK). `uio_oe` is the combined pindirs XOR `OE_INVERT`.
 - With `OE_INVERT` set, pindir 1 releases the pin and pindir 0 pulls it low, which is how I2C runs open-drain.
 
 ### Program flow across files
@@ -74,7 +74,7 @@ The assembler packs programs back to back and relocates JMP targets, because JMP
 
 Only UART uses that hex image. The other tests assemble their own program and load it over SPI:
 
-- `test/pio_source.py` `load("x.pio")` assembles every `.program` in a file with `adafruit_pioasm` and returns words, wrap points and labels. `relocate(words, offset)` moves a program to another address. JTAG and the USB host use it.
+- `test/pio_source.py` `load("x.pio")` assembles every `.program` in a file with `adafruit_pioasm` and returns words, wrap points and labels. `relocate(words, offset)` moves a program to another address. JTAG, SWD, PS/2, CAN and the USB host use the loader.
 - `test_i2c.py` has its own copy of that loop.
 - `test_spi.py`, `test_usb.py` and `test_helpers.py` still use hand-written hex words.
 
@@ -88,7 +88,7 @@ The MCU controls everything over SPI mode 0, MSB first. `src/host_regs.v` is the
 - **Frames:** a write is `[1 aaaaaaa][32 data bits]`; a read is `[0 aaaaaaa][8 dummy bits][32 data bits on MISO]`. Holding CS_n low continues as a burst to the same address, and CS_n going high discards a partial frame.
 - **Reads:** `req` means "the word has been sent", so it only triggers the pop on `RXF`. It fires on the last data bit, and `miso_shift` reloads one cycle later for a burst. Popping any earlier makes a single read lose the next word.
 - **Registers:**
-  - `INSTR` `0x00-0x1F`
+  - `INSTR` `0x00-0x1F`: data bits `[17:16]` pick the memory: `00` both, `01` SM0 only, `10` SM1 only
   - `CTRL` `0x20`: per-SM enable
   - `FSTAT` `0x21`
   - `IRQ` `0x22`: read the 8 flags; writing 1s clears them
@@ -113,28 +113,30 @@ The header comment states the execution rule. An instruction is issued on a `clk
 - **Side-set exception:** side-set applies on every issue, even when stalled. It comes after the `if (!stall)` block because the last non-blocking write wins, and side-set must beat OUT and SET on a shared pin.
 - **Combinational vs clocked:** decisions needed in the same cycle (`jmp_taken`, `next_pc`, `stall`, `tx_pop`, `rx_push`) are combinational. State changes are in the clocked block, inside `if (!stall)`.
 - **Runtime config:** `clkdiv`, `execctrl`, `shiftctrl` and `pinctrl` use the RP2040 `SMx_*` bit layout and are sliced into named wires at the top of the module. They are runtime signals, so don't use them as widths, part-select bounds or `generate` conditions. Variable-width pin writes loop over the 8 pins; variable bit extraction uses masks and shifts.
-- **Encodings that are easy to miss:** a threshold or OUT/IN bit count of 0 means 32. Shifting 32 bits by 32 gives 0, so `n = 32` needs special-casing. Only 8 real pins exist. Pins 8 to 12 are the helper pins when `HELPERCTRL[0]` is set, and pin indexes above that read as 0.
-- **Autopull:** the refill happens only when an OUT runs (`ap_needed`), not in the background as on the RP2040.
+- **Encodings that are easy to miss:** a threshold or OUT/IN bit count of 0 means 32. Shifting 32 bits by 32 gives 0, so `n = 32` needs special-casing. Only 8 real pins exist. Pins 8 to 13 are the helper pins when `HELPERCTRL[0]` is set, and pin indexes above that read as 0.
+- **Autopull:** the refill happens only when an OUT runs (`ap_needed`), not in the background as on the RP2040. `tx_pop` must include `!stall`: without it, an OUT that stalls on a stuffed bit and needs a new word loses that word.
 - **MOV:** a MOV to OSR or ISR resets that register's shift count. MOV STATUS uses `EXECCTRL[4:0]`.
 - **Not implemented:** OUT to ISR (a `TODO`) and OUT to PC, the fractional clock divider, and FIFO join.
 
 ### Protocol helpers (`helper_chain.v`)
 
-Each SM has a chain of fixed hardware for USB-style lines, which a PIO program can't do quickly enough on its own:
+Each SM has a chain of fixed hardware for USB and CAN lines, which a PIO program can't do quickly enough on its own:
 
 - **Send:** bit stuffer → NRZI encoder → line driver.
 - **Receive:** line receiver → NRZI decoder → bit unstuffer → a one-bit mailbox.
 - **CRC:** a `crc_engine` taps received bits while listening, and sent data bits otherwise.
+- **CAN only:** `bit_monitor` (arbitration and bit errors) and `ack_driver`. See the CAN section.
 
-The program reaches the helpers through virtual pins 8 to 12:
+The program reaches the helpers through virtual pins 8 to 13:
 
 | Pin | Write | Read |
 | --- | --- | --- |
 | 8 | send a bit | the received bit |
-| 9 | 1 = send EOP | bit ready, or EOP |
-| 10 | CRC enable | EOP seen (use it as the JMP pin) |
+| 9 | 1 = send EOP (CAN: end of frame) | bit ready, or EOP |
+| 10 | CRC enable | EOP seen (use it as the JMP pin); CAN: bus idle |
 | 11 | listen | packet in progress |
 | 12 | — | stuffing error |
+| 13 | — | CAN: a sent bit didn't match the bus |
 
 The CRC is a MOV operand that uses reserved codes: `mov crc, <src>` is destination `011`, and `mov <dst>, crc` is source `100`. An IN that covers pin 8 consumes the mailbox bit.
 
@@ -147,7 +149,10 @@ The CRC is a MOV operand that uses reserved codes: `mov crc, <src>` is destinati
 | `[2]` | low speed |
 | `[5:3]` | stuff count (0 = off) |
 | `[6]` | stuff on both levels |
+| `[7]` | single-ended mode (CAN): TX = D+ pin, RX = the next pin |
 | `[10:8]` | D+ pin (D− is the next pin) |
+| `[11]` | CAN: ACK good frames |
+| `[15:12]` | sample point in 1/16ths of a bit (0 = the middle) |
 | `[31:16]` | clocks per bit, which must match the program's bit time |
 
 `CRC_WIDTH` and `CRC_POLY` set the CRC.
@@ -161,7 +166,7 @@ Rules that were bugs once (each has a planted-bug check):
 
 ### USB low-speed host (`programs/usb_host.pio`, `test/test_usb_host.py`)
 
-SM0 sends and SM1 receives. 32 instruction words can't hold both directions, so the MCU reloads an image for each kind of transaction:
+SM0 sends and SM1 receives. The images were made for one shared 32-word memory, so the MCU reloads one for each kind of transaction. With a memory per SM that may no longer be necessary, but the programs and test haven't been changed:
 
 - IN: `usb_token` + `usb_in_receive`, 28 words
 - SETUP/OUT: `usb_out_send` + `usb_out_receive`, 30 words
@@ -179,6 +184,31 @@ Techniques worth knowing before changing these programs:
 
 `test_usb.py` is the older single-IN-transaction demo. It uses hand hex, and its ACK-gap measurement reads one bit short.
 
+### CAN 2.0 (`programs/can.pio`)
+
+The spec is Bosch CAN 2.0, Part B. `can_rx` (32 words) and `can_tx` (20 words) make a full node: `can_tx` on SM0 and `can_rx` on SM1, each in its own memory. The header comments in `can.pio` define the FIFO formats and pin setup. Give SM1 `PINDIRS_INIT` 0, because it wins over SM0 on the shared TX pin and should only drive it to ACK.
+
+`HELPERCTRL[7]` turns on single-ended mode. Use it with stuff count 5 on both levels, no NRZI, `CRC_WIDTH` 15 and `CRC_POLY` 0x4599. In this mode:
+
+- **Bus idle** (pin 10) goes high after 9 recessive bits, because the earliest start of frame comes after 10 (3.2.5). `can_tx` waits 2 more bits, or joins in as soon as another node starts.
+- **Resync** uses recessive → dominant edges only (section 10).
+- **Bit monitor:** it compares each sent bit with RX, late in the bit because RX lags TX. After a mismatch the line stays recessive until the next frame starts. The program runs on to the end, which also empties the frame out of the FIFO.
+- **End of frame** is one recessive bit (the CRC delimiter), with no SE0.
+- **ACK:** the program marks the end of a frame by turning listen off during the last CRC bit. If the CRC is 0, there was no stuffing error and the other SM isn't sending, `ack_driver` drives the ACK slot. A stuffed bit after the CRC moves the slot one bit later.
+- **Sample point:** `helper_chain` turns `HELPERCTRL[15:12]` into clocks for the receiver, the bit monitor and the ACK timer. At 0 the bit monitor compares at 5/8 of the bit, not the middle.
+
+Not supported: sending error or overload frames, error counters, and resync while sending (so arbitration needs a crystal-accurate clock). The MCU should check the CRC of every received frame itself, because the words of a cut-off frame can run into the next one's.
+
+Tests, on a wired-AND bus model:
+
+- `test_can.py`: receiving
+- `test_can_send.py`: sending and arbitration
+- `test_can_node.py`: ACKs, and a full node
+
+### SWD (`programs/swd.pio`, `test/test_swd.py`) and PS/2 (`programs/ps2.pio`, `test/test_ps2.py`)
+
+Both are plain PIO programs without the helpers, 13 and 25 words. In SWD the MCU runs the protocol and the PIO moves the bits, so parity and ACK handling are in the MCU. PS/2 is a host: it receives device frames and sends commands, open-drain through `OE_INVERT`, and the MCU checks parity.
+
 ### JTAG (`programs/jtag.pio`, `test/test_jtag.py`)
 
 Two instructions: OUT (TDI, TMS) with TCK low for 3 cycles, then IN TDO with TCK high for 2 cycles. TCK runs at clk/5 when CLKDIV is 1.
@@ -191,14 +221,14 @@ The low time can't be shorter, because TDO changes on the TCK fall and needs 2 c
 
 ## Known gaps before submission
 
-- Gate-level simulation and a timing run haven't been done. Yosys isn't installed; ask before installing it.
-- `info.yaml` still says 6x4 tiles. The competition brief (as of 2026-11-15) allows 8x4 for the March 2027 shuttle and says to set 8x4 there. Area hasn't been checked.
-- `irq_flags.v` lacks a final newline, which causes Verilator's `EOFNEWLINE` warning.
-- No JTAG-specific planted bugs exist yet in `check_tests_catch_bugs.py`.
+- Timing fails in the slow corner: the GDS run of 2026-12-17 (20 ns clock) missed by 9.26 ns, on paths from the instruction memory read through decode and execute. The plan is to register that read once the features are done.
+- That run used 39.8% of 6x4 tiles. The design has since moved to 8x4 and gained CAN and a second instruction memory, and hasn't been measured again here.
+- Gate-level simulation hasn't been done. Yosys isn't installed; ask before installing it.
+- `check_tests_catch_bugs.py` has no planted bugs for JTAG, SWD or PS/2, and two entries no longer match the code ("WAIT polarity flipped" and "helpers: stuffed bit lasts one clock").
 - The SPI CLKDIV 1 latency caveat (see JTAG above) isn't written up in `docs/`.
 
 ## Reference
 
-The RP2040 datasheet, chapter 3, is the behavioural spec for the PIO. The USB 2.0 specification is the spec for the USB helpers and the host program: chapter 7 covers timing and reset, chapter 8 covers packets, CRC and stuffing, and 11.8.4.1 covers keep-alive. Cite section numbers in comments. IEEE 1149.1 is the spec for the JTAG TAP model.
+The RP2040 datasheet, chapter 3, is the behavioural spec for the PIO. The USB 2.0 specification is the spec for the USB helpers and the host program: chapter 7 covers timing and reset, chapter 8 covers packets, CRC and stuffing, and 11.8.4.1 covers keep-alive. Cite section numbers in comments. IEEE 1149.1 is the spec for the JTAG TAP model, ARM IHI 0031 (ADIv5) for SWD, and Bosch CAN 2.0 Part B for CAN.
 
 `docs/*.md` holds short per-instruction notes. `docs/USB_work.md` covers the helper design, and `docs/info.md` is the Tiny Tapeout datasheet source.

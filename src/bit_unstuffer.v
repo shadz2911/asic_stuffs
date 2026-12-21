@@ -15,7 +15,8 @@ module bit_unstuffer (
     // error goes high (until end_packet) if the bit after a run isn't the stuffed bit
     output wire out,
     output wire valid,
-    output wire error
+    output wire error,
+    output wire stuff_next  // the next bit is a stuffed one
 );
 
 localparam COUNTING=0, DROP=1;
@@ -60,5 +61,6 @@ end
 assign out = data;
 assign valid = w_pulse && (state == COUNTING);
 assign error = error_reg;
+assign stuff_next = (state == DROP);
 
 endmodule

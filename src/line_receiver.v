@@ -8,6 +8,7 @@ module line_receiver (
 
     input wire low_speed,         // config: 1 = low-speed (J = D- high), 0 = full-speed (J = D+ high)
     input wire [15:0] bit_period, // config: clocks per bit, shared with line_driver
+    input wire [15:0] sample_at,  // config: clocks from a bit's start to its sample
 
     input wire dp,                // D+ after sync2
     input wire dm,                // D- after sync2
@@ -50,7 +51,7 @@ always @(posedge clk) begin
 
         // re-centre on every edge (half a bit to the middle), then a whole bit per sample
         if (start || ((state == ACTIVE) && jk_edge))
-            count <= (bit_period >> 1) - 16'd1;
+            count <= sample_at - 16'd1;
         else if (due)
             count <= bit_period - 16'd1;
         else if (count != 16'd0)

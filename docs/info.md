@@ -9,9 +9,11 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-This chip runs communication protocols as small programs rather than fixed logic. It has two programmable state machines based on the RP2040's PIO, which share a 32-word instruction memory. Each state machine has its own 4-word TX and RX FIFOs and clock divider.
+This chip runs communication protocols as small programs rather than fixed logic. It has two programmable state machines based on the RP2040's PIO, each with its own 32-word instruction memory, 4-word TX and RX FIFOs and clock divider.
 
-Each state machine also has protocol helpers, which a program reaches through virtual pins 8 to 12. They include a bit stuffer and unstuffer, an NRZI encoder and decoder, a differential line driver and receiver with end-of-packet handling, and a CRC engine of configurable width. With these, a program can run USB-style links that would be too fast or too long for 32 instructions.
+Each state machine also has protocol helpers, which a program reaches through virtual pins 8 to 13. They include a bit stuffer and unstuffer, an NRZI encoder and decoder, a differential line driver and receiver with end-of-packet handling, and a CRC engine of configurable width. With these, a program can run USB-style links that would be too fast or too long for 32 instructions.
+
+A single-ended mode adapts the same helpers to CAN and adds what a CAN node must do within a bit time: detect an idle bus, stop sending when it loses arbitration, and acknowledge good frames. The sample point within a bit is adjustable. With one state machine sending and the other receiving, the chip acts as a CAN 2.0 node. It doesn't send error frames.
 
 A host microcontroller controls the chip over SPI (mode 0, MSB first). It loads programs, writes configuration, starts the state machines and exchanges data through the FIFOs.
 
@@ -21,13 +23,16 @@ Programs have been tested in simulation, not yet on silicon, for:
 - SPI
 - I2C (open-drain)
 - JTAG
+- SWD host
+- PS/2 host
 - a USB low-speed host that enumerates a device
+- a CAN 2.0 node at up to 1 Mbit/s, with standard and extended frames
 
 Write frames are `[1 aaaaaaa][32 data bits]`. Read frames are `[0 aaaaaaa][8 dummy bits][32 data bits]`. Keeping CS_n low continues a burst to the same address.
 
 | Address | Register | Access | Purpose |
 | --- | --- | --- | --- |
-| `0x00-0x1F` | `INSTR` | W | Instruction memory |
+| `0x00-0x1F` | `INSTR` | W | Instruction memory: instruction `[15:0]`, target `[17:16]` (`00` both state machines, `01` SM0 only, `10` SM1 only) |
 | `0x20` | `CTRL` | R/W | Bit 0: SM0 enable. Bit 1: SM1 enable |
 | `0x21` | `FSTAT` | R | FIFO flags: TX empty `[25:24]`, TX full `[17:16]`, RX empty `[9:8]`, RX full `[1:0]` |
 | `0x22` | `IRQ` | R/W | The 8 PIO IRQ flags; writing 1s clears them |
@@ -42,7 +47,7 @@ Write frames are `[1 aaaaaaa][32 data bits]`. Read frames are `[0 aaaaaaa][8 dum
 | `0x38` / `0x48` | `PINS_INIT` | R/W | Pin levels while the state machine is disabled |
 | `0x39` / `0x49` | `PINDIRS_INIT` | R/W | Pin directions while the state machine is disabled |
 | `0x3A` / `0x4A` | `INSTR` | W | Execute this instruction now (state machine enabled) |
-| `0x3B` / `0x4B` | `HELPERCTRL` | R/W | Helpers: enable `[0]`, NRZI `[1]`, low speed `[2]`, stuff count `[5:3]`, D+ pin `[10:8]`, clocks per bit `[31:16]` |
+| `0x3B` / `0x4B` | `HELPERCTRL` | R/W | Helpers: enable `[0]`, NRZI `[1]`, low speed `[2]`, stuff count `[5:3]`, stuff both levels `[6]`, single-ended (CAN) `[7]`, D+ or CAN TX pin `[10:8]`, CAN ACK `[11]`, sample point in 1/16ths of a bit `[15:12]` (0 = middle), clocks per bit `[31:16]` |
 | `0x3C` / `0x4C` | `CRC_WIDTH` | R/W | CRC width in bits |
 | `0x3D` / `0x4D` | `CRC_POLY` | R/W | CRC polynomial |
 
@@ -50,7 +55,7 @@ Write frames are `[1 aaaaaaa][32 data bits]`. Read frames are `[0 aaaaaaa][8 dum
 
 Connect the host's SPI pins, then:
 
-1. Write the assembled program to `INSTR`.
+1. Write the assembled program to `INSTR`. With bits `[17:16]` at 0, it goes to both state machines.
 2. Write the configuration registers while the state machine is disabled.
 3. Set its enable bit in `CTRL`.
 4. Use `FSTAT`, `TXF` and `RXF` to exchange data.
@@ -61,4 +66,4 @@ To run the simulation tests, run `make -B` in the `test` directory. The programs
 
 ## External hardware
 
-A host microcontroller with SPI on `ui[7:5]` (SCK, CS_n, MOSI) and `uo[7]` (MISO). The device under test connects to the `uio` pins. For USB host use, the host side needs 15 kΩ pull-downs on D+ and D− (USB 2.0 7.1.5.1); a low-speed device provides its own pull-up on D−.
+A host microcontroller with SPI on `ui[7:5]` (SCK, CS_n, MOSI) and `uo[7]` (MISO). The device under test connects to the `uio` pins. For USB host use, the host side needs 15 kΩ pull-downs on D+ and D− (USB 2.0 7.1.5.1); a low-speed device provides its own pull-up on D−. CAN needs an external transceiver: its TXD connects to the TX pin and its RXD to the next pin up.
