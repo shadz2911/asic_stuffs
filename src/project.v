@@ -62,7 +62,7 @@ module tt_um_shadz2911_pio #(
   wire        trigger_out;
 
   // ---- FIFO links: fifo_link sits between the host and the FIFOs ----
-  wire [11:0]  link;
+  wire [1:0]   link;
   wire [3:0]   src_linked, link_tx_push, link_rx_pop;
   wire [127:0] link_tx_din;
 

@@ -31,8 +31,8 @@ module host_regs (
     output reg [31:0] timestamp,
     output reg trigger_out,
 
-    // FIFO links (fifo_link.v): 3 bits per TX FIFO, and which RX FIFOs are in use as sources
-    output reg [11:0] link,
+    // FIFO links (fifo_link.v): [0] SM1 RX -> SM2 TX, [1] SM3 RX -> SM0 TX
+    output reg [1:0] link,
     input wire [3:0] src_linked,
 
     // RANDSEED (offset 7 of each SM block): write strobes, and each SM's generator state to read
@@ -188,7 +188,7 @@ assign sm3_instr = wdata[15:0];
 reg [3:0] fd_txstall, fd_txover, fd_rxunder, fd_rxstall;
 wire fdebug_wr = write_req && (addr == 7'h24);
 // A host access that a link blocks counts as an overflow or underflow: the data is dropped
-wire [3:0] dst_linked = {link[11], link[8], link[5], link[2]};
+wire [3:0] dst_linked = {1'b0, link[0], 1'b0, link[1]};
 wire [3:0] tx_over = {sm3_tx_push, sm2_tx_push, sm1_tx_push, sm0_tx_push} &
                      ({sm3_tx_full, sm2_tx_full, sm1_tx_full, sm0_tx_full} | dst_linked);
 wire [3:0] rx_under = {sm3_rx_pop, sm2_rx_pop, sm1_rx_pop, sm0_rx_pop} &
@@ -216,10 +216,10 @@ always @(posedge clk) begin
         trigger_mask <= 8'd0;
         trigger_out <= 1'b0;
         timestamp <= 32'd0;
-        link <= 12'd0;
+        link <= 2'd0;
     end else begin
         trigger_mask <= write_req && (addr == 7'h25) ? wdata[7:0] : trigger_mask;
-        link <= 12'd0;
+        link <= write_req && (addr == 7'h27) ? wdata[1:0] : link;
         trigger_out <= |(rdata_irq & trigger_mask);
         timestamp <= write_req && (addr == 7'h26) ? 32'd0 : timestamp + 32'd1;
     end
@@ -240,7 +240,7 @@ always @(*) begin
         7'h24: rdata = {4'd0, fd_txstall, 4'd0, fd_txover, 4'd0, fd_rxunder, 4'd0, fd_rxstall};
         7'h25: rdata = {24'd0, trigger_mask};
         7'h26: rdata = timestamp;
-        7'h27: rdata = {20'd0, link};
+        7'h27: rdata = {30'd0, link};
         7'h31: rdata = (sm0_rx_empty || src_linked[0]) ? 32'd0 : sm0_rx_dout;
         7'h32: rdata = sm0_clkdiv;
         7'h33: rdata = sm0_execctrl;
