@@ -71,6 +71,13 @@ module pio_sm #(
     input  wire        rx_full,
     input  wire [2:0]  rx_fifo_level,
 
+    // FDEBUG events (RP2040 3.7): one-cycle pulses
+    output wire        tx_stall,     // stalled on an empty TX FIFO
+    output wire        rx_stall,     // stalled on a full RX FIFO, or a non-blocking PUSH dropped data
+
+    // Shared free-running counter, read with IN source 100
+    input  wire [31:0] timestamp,
+
     // Pins
     input  wire [7:0]  pins_in,
     output wire [7:0]  pins_out,
@@ -370,7 +377,7 @@ module pio_sm #(
       3'b001: in_src = x;
       3'b010: in_src = y;
       3'b011: in_src = 32'd0;
-      3'b100: ;
+      3'b100: in_src = timestamp;  // reserved on the RP2040
       3'b101: ;
       3'b110: in_src = isr;
       3'b111: in_src = osr;
@@ -446,6 +453,10 @@ module pio_sm #(
   end
 
   wire issue = clkdiv_tick && (delay_cnt == 5'd0);
+
+  // FDEBUG: TXSTALL and RXSTALL (RP2040 3.7). A non-blocking PUSH to a full FIFO counts too.
+  assign tx_stall = issue && tx_empty && ((is_pull && instr_data[5] && !pull_skip) || ap_needed);
+  assign rx_stall = issue && rx_full && ((is_push && !push_skip) || (to_auto && (instr_data[15:13] == 3'b010)));
   wire helper_hold;
   // A bit slot is every attempt to write pin 8, even one the stuffer stalls
   wire tx_slot = helper_en && issue && hw_mask[0] && !stall_base;

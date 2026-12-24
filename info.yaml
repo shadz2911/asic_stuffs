@@ -36,6 +36,7 @@ project:
     - "line_driver.v"
     - "bit_monitor.v"
     - "ack_driver.v"
+    - "fifo_link.v"
     - "line_receiver.v"
     - "crc_engine.v"
 
@@ -53,7 +54,7 @@ pinout:
   ui[7]: "HOST_SCK"
 
   # Outputs
-  uo[0]: ""
+  uo[0]: "TRIGGER"
   uo[1]: ""
   uo[2]: ""
   uo[3]: ""

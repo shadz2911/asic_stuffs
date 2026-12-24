@@ -24,7 +24,7 @@ make -B GATES=yes                                    # gate-level; needs PDK_ROO
 
 - `PYTHONPATH=` clears a ROS path on the main dev machine that otherwise injects a pytest plugin and prints a misleading traceback.
 - `COCOTB_TEST_FILTER` passes through a shell, so parentheses and pipes in the regex break the command. It searches the whole name, module included (`test_spi.test_...`).
-- The full suite (225 tests in 17 modules, listed in `COCOTB_TEST_MODULES`) takes 10 to 20 minutes. To run one module, pass it as a make argument (`make -B COCOTB_TEST_MODULES=test_can`), because an environment variable doesn't override the Makefile. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
+- The full suite (243 tests in 19 modules, listed in `COCOTB_TEST_MODULES`) takes 10 to 20 minutes. To run one module, pass it as a make argument (`make -B COCOTB_TEST_MODULES=test_can`), because an environment variable doesn't override the Makefile. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
 - `python3 scripts/check_tests_catch_bugs.py` (venv active, from anywhere) adds known bugs to temporary copies of the repo and reports any the tests miss. Add a bug to its list when adding a feature. An entry can carry a fifth field, its own `COCOTB_TEST_FILTER`, so that it only runs the tests that should catch it. A full run takes about an hour. Don't edit `src/` while it runs, because it copies the repo when each bug starts.
 - `test/test_bit_stuffing.py` with `tb_bit_stuffing.v` and `Makefile.helpers` is a separate unit bench for the stuffer, unstuffer and bit counter: `PYTHONPATH= make -B -f Makefile.helpers`.
 - Failing tests made local `make` runs exit non-zero, but the template's CI comment says not to rely on that, so CI also runs `grep failure results.xml`. Read the `TESTS=` summary.
@@ -53,7 +53,8 @@ GDS hardening runs in the `gds` GitHub Action (`TinyTapeout/tt-gds-action@ihp-cm
 `src/project.v` (`tt_um_shadz2911_pio`) is structural only: it has Tiny Tapeout's fixed port list and wires the blocks together. It contains:
 
 - four `pio_sm` instances. SM0 and SM1 each have a `helper_chain` inside; SM2 and SM3 are built with `HAS_HELPERS = 0`, so they have no helpers and no `HELPERCTRL`/CRC registers
-- one TX and one RX `fifo` per SM
+- one TX and one RX `fifo` per SM, 4 words deep
+- `fifo_link`, between the host and the FIFOs (see `LINK`)
 - one 32-word `instr_mem` per SM (the RP2040 shares one)
 - the shared `irq_flags`
 - `pin_mux`
@@ -61,7 +62,7 @@ GDS hardening runs in the `gds` GitHub Action (`TinyTapeout/tt-gds-action@ihp-cm
 
 Pins:
 
-- Host SPI: `ui_in[7:5]` = SCK, CS_n, MOSI; `uo_out[7]` = MISO. The rest of `uo_out` is 0.
+- Host SPI: `ui_in[7:5]` = SCK, CS_n, MOSI; `uo_out[7]` = MISO. `uo_out[0]` is the trigger (see `TRIGGER`). The rest of `uo_out` is 0.
 - PIO pin N is `uio[N]`, for N = 0 to 7. All of `uio_in` goes through one `sync2`.
 - Outputs: `pin_mux` combines all four SMs' pins, and the highest-numbered SM wins where several drive a pin (a CAN node relies on this for its ACK, so keep SM2 and SM3 off the CAN TX pin). `uio_oe` is the combined pindirs XOR `OE_INVERT`.
 - With `OE_INVERT` set, pindir 1 releases the pin and pindir 0 pulls it low, which is how I2C runs open-drain.
@@ -93,6 +94,10 @@ The MCU controls everything over SPI mode 0, MSB first. `src/host_regs.v` is the
   - `FSTAT` `0x21`
   - `IRQ` `0x22`: read the 8 flags; writing 1s clears them
   - `OE_INVERT` `0x23`: per-pin output-enable inversion for open-drain buses
+  - `FDEBUG` `0x24`: the RP2040 layout (3.7), sticky, write 1 to clear: TXSTALL `[27:24]`, TXOVER `[19:16]`, RXUNDER `[11:8]`, RXSTALL `[3:0]`. A non-blocking PUSH that drops data sets RXSTALL
+  - `TRIGGER` `0x25`: a mask of IRQ flags; `uo_out[0]` is high while any masked flag is set, one clock after it
+  - `TIME` `0x26`: the shared timestamp. It counts every `clk` (not `clkdiv` ticks) and a write zeroes it. Programs read it with `in` source `100`, which is reserved on the RP2040
+  - `LINK` `0x27`: 3 bits per TX FIFO, SM0 lowest: `[2]` fed by an RX FIFO instead of the host, `[1:0]` which SM's. A word moves when the source isn't empty and every TX FIFO on that source has room, so several destinations each get every word (broadcast). One word per clock, safe to change while running. While linked, host writes to that TX FIFO are dropped and set TXOVER, and host reads of that RX FIFO return 0, don't pop, and set RXUNDER
 - **Per-SM block** at `0x30` / `0x40` / `0x50` / `0x60`, by offset:
   - `0` `TXF`, `1` `RXF`
   - `2` `CLKDIV`, `3` `EXECCTRL`, `4` `SHIFTCTRL`, `5` `PINCTRL`

@@ -23,6 +23,18 @@ module host_regs (
     input wire [7:0] rdata_irq,
     output wire [7:0] clear_irq,
 
+    // FDEBUG stall events from the SMs, SM0 in bit 0
+    input wire [3:0] tx_stall,
+    input wire [3:0] rx_stall,
+
+    // Shared timestamp, and the trigger pin: the IRQ flags picked by TRIGGER
+    output reg [31:0] timestamp,
+    output reg trigger_out,
+
+    // FIFO links (fifo_link.v): 3 bits per TX FIFO, and which RX FIFOs are in use as sources
+    output reg [11:0] link,
+    input wire [3:0] src_linked,
+
     // SM0 TX/RX FIFOs
     input wire [31:0] sm0_rx_dout,
     input wire sm0_rx_empty,
@@ -163,6 +175,47 @@ assign sm3_rx_pop = read_req && (addr == 7'h61);
 assign sm3_instr_exec = write_req && (addr == 7'h6A);
 assign sm3_instr = wdata[15:0];
 
+// FDEBUG (RP2040 3.7): sticky, write 1 to clear; a new event beats a clear
+reg [3:0] fd_txstall, fd_txover, fd_rxunder, fd_rxstall;
+wire fdebug_wr = write_req && (addr == 7'h24);
+// A host access that a link blocks counts as an overflow or underflow: the data is dropped
+wire [3:0] dst_linked = {link[11], link[8], link[5], link[2]};
+wire [3:0] tx_over = {sm3_tx_push, sm2_tx_push, sm1_tx_push, sm0_tx_push} &
+                     ({sm3_tx_full, sm2_tx_full, sm1_tx_full, sm0_tx_full} | dst_linked);
+wire [3:0] rx_under = {sm3_rx_pop, sm2_rx_pop, sm1_rx_pop, sm0_rx_pop} &
+                      ({sm3_rx_empty, sm2_rx_empty, sm1_rx_empty, sm0_rx_empty} | src_linked);
+
+always @(posedge clk) begin
+    if (!rst_n) begin
+        fd_txstall <= 4'd0;
+        fd_txover <= 4'd0;
+        fd_rxunder <= 4'd0;
+        fd_rxstall <= 4'd0;
+    end else begin
+        fd_txstall <= (fd_txstall & ~(fdebug_wr ? wdata[27:24] : 4'd0)) | tx_stall;
+        fd_txover <= (fd_txover & ~(fdebug_wr ? wdata[19:16] : 4'd0)) | tx_over;
+        fd_rxunder <= (fd_rxunder & ~(fdebug_wr ? wdata[11:8] : 4'd0)) | rx_under;
+        fd_rxstall <= (fd_rxstall & ~(fdebug_wr ? wdata[3:0] : 4'd0)) | rx_stall;
+    end
+end
+
+// TRIGGER picks which IRQ flags drive the trigger pin; TIME counts every clk, a write zeroes it
+reg [7:0] trigger_mask;
+
+always @(posedge clk) begin
+    if (!rst_n) begin
+        trigger_mask <= 8'd0;
+        trigger_out <= 1'b0;
+        timestamp <= 32'd0;
+        link <= 12'd0;
+    end else begin
+        trigger_mask <= write_req && (addr == 7'h25) ? wdata[7:0] : trigger_mask;
+        link <= write_req && (addr == 7'h27) ? wdata[11:0] : link;
+        trigger_out <= |(rdata_irq & trigger_mask);
+        timestamp <= write_req && (addr == 7'h26) ? 32'd0 : timestamp + 32'd1;
+    end
+end
+
 // rdata assignment
 
 always @(*) begin
@@ -175,7 +228,11 @@ always @(*) begin
                 4'd0, sm3_rx_full,  sm2_rx_full,  sm1_rx_full,  sm0_rx_full};
         7'h22: rdata = {24'd0, rdata_irq};
         7'h23: rdata = {24'd0, oe_invert};
-        7'h31: rdata = sm0_rx_empty ? 32'd0 : sm0_rx_dout;
+        7'h24: rdata = {4'd0, fd_txstall, 4'd0, fd_txover, 4'd0, fd_rxunder, 4'd0, fd_rxstall};
+        7'h25: rdata = {24'd0, trigger_mask};
+        7'h26: rdata = timestamp;
+        7'h27: rdata = {20'd0, link};
+        7'h31: rdata = (sm0_rx_empty || src_linked[0]) ? 32'd0 : sm0_rx_dout;
         7'h32: rdata = sm0_clkdiv;
         7'h33: rdata = sm0_execctrl;
         7'h34: rdata = sm0_shiftctrl;
@@ -186,7 +243,7 @@ always @(*) begin
         7'h3B: rdata = sm0_helper_ctrl;
         7'h3C: rdata = {26'd0, sm0_crc_width};
         7'h3D: rdata = sm0_crc_poly;
-        7'h41: rdata = sm1_rx_empty ? 32'd0 : sm1_rx_dout;
+        7'h41: rdata = (sm1_rx_empty || src_linked[1]) ? 32'd0 : sm1_rx_dout;
         7'h42: rdata = sm1_clkdiv;
         7'h43: rdata = sm1_execctrl;
         7'h44: rdata = sm1_shiftctrl;
@@ -197,7 +254,7 @@ always @(*) begin
         7'h4B: rdata = sm1_helper_ctrl;
         7'h4C: rdata = {26'd0, sm1_crc_width};
         7'h4D: rdata = sm1_crc_poly;
-        7'h51: rdata = sm2_rx_empty ? 32'd0 : sm2_rx_dout;
+        7'h51: rdata = (sm2_rx_empty || src_linked[2]) ? 32'd0 : sm2_rx_dout;
         7'h52: rdata = sm2_clkdiv;
         7'h53: rdata = sm2_execctrl;
         7'h54: rdata = sm2_shiftctrl;
@@ -205,7 +262,7 @@ always @(*) begin
         7'h56: rdata = {27'd0, sm2_start_pc};
         7'h58: rdata = {24'd0, sm2_pins_init};
         7'h59: rdata = {24'd0, sm2_pindirs_init};
-        7'h61: rdata = sm3_rx_empty ? 32'd0 : sm3_rx_dout;
+        7'h61: rdata = (sm3_rx_empty || src_linked[3]) ? 32'd0 : sm3_rx_dout;
         7'h62: rdata = sm3_clkdiv;
         7'h63: rdata = sm3_execctrl;
         7'h64: rdata = sm3_shiftctrl;

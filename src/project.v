@@ -55,6 +55,17 @@ module tt_um_shadz2911_pio #(
   wire [7:0] host_clear_irq;
   wire [7:0] host_flags_irq;
 
+  // ---- Tester: FDEBUG events, timestamp, trigger pin ----
+  wire        sm0_tx_stall, sm1_tx_stall, sm2_tx_stall, sm3_tx_stall;
+  wire        sm0_rx_stall, sm1_rx_stall, sm2_rx_stall, sm3_rx_stall;
+  wire [31:0] timestamp;
+  wire        trigger_out;
+
+  // ---- FIFO links: fifo_link sits between the host and the FIFOs ----
+  wire [11:0]  link;
+  wire [3:0]   src_linked, link_tx_push, link_rx_pop;
+  wire [127:0] link_tx_din;
+
   // ---- Host interface: host_spi -> host_regs ----
   wire        host_req, host_wr;
   wire [6:0]  host_addr;
@@ -121,6 +132,12 @@ module tt_um_shadz2911_pio #(
       .rdata      (host_rdata),
       .clear_irq  (host_clear_irq),
       .rdata_irq  (host_flags_irq),
+      .tx_stall   ({sm3_tx_stall, sm2_tx_stall, sm1_tx_stall, sm0_tx_stall}),
+      .rx_stall   ({sm3_rx_stall, sm2_rx_stall, sm1_rx_stall, sm0_rx_stall}),
+      .timestamp  (timestamp),
+      .trigger_out(trigger_out),
+      .link       (link),
+      .src_linked (src_linked),
       .sm0_mem_we (sm0_mem_we),
       .sm1_mem_we (sm1_mem_we),
       .sm2_mem_we (sm2_mem_we),
@@ -230,8 +247,8 @@ module tt_um_shadz2911_pio #(
   // ---------------- SM0: UART TX ----------------
   fifo #(.WIDTH(32), .DEPTH(4)) u_sm0_tx_fifo (
       .clk(clk), .rst_n(rst_n),
-      .push (host_sm0_tx_push),           // TODO: system side - bytes to transmit (not decided)
-      .din  (host_sm0_tx_din),
+      .push (link_tx_push[0]),
+      .din  (link_tx_din[31:0]),
       .pop  (sm0_tx_pop),
       .dout (sm0_tx_dout),
       .empty(sm0_tx_empty),
@@ -243,7 +260,7 @@ module tt_um_shadz2911_pio #(
       .clk(clk), .rst_n(rst_n),
       .push (sm0_rx_push),
       .din  (sm0_rx_din),
-      .pop  (host_sm0_rx_pop),
+      .pop  (link_rx_pop[0]),
       .dout (sm0_rx_dout),
       .empty(sm0_rx_empty),
       .full (sm0_rx_full),
@@ -279,6 +296,9 @@ module tt_um_shadz2911_pio #(
       .rx_din        (sm0_rx_din),
       .rx_full       (sm0_rx_full),
       .rx_fifo_level (sm0_rx_level),
+      .tx_stall      (sm0_tx_stall),
+      .rx_stall      (sm0_rx_stall),
+      .timestamp     (timestamp),
       .pins_in   (pins_in),
       .pins_out  (sm0_pins_out),
       .pins_oe   (sm0_pins_oe),
@@ -291,8 +311,8 @@ module tt_um_shadz2911_pio #(
   // ---------------- SM1: UART RX ----------------
   fifo #(.WIDTH(32), .DEPTH(4)) u_sm1_tx_fifo (  // unused by uart_rx_mini
       .clk(clk), .rst_n(rst_n),
-      .push (host_sm1_tx_push),
-      .din  (host_sm1_tx_din),
+      .push (link_tx_push[1]),
+      .din  (link_tx_din[63:32]),
       .pop  (sm1_tx_pop),
       .dout (sm1_tx_dout),
       .empty(sm1_tx_empty),
@@ -304,7 +324,7 @@ module tt_um_shadz2911_pio #(
       .clk(clk), .rst_n(rst_n),
       .push (sm1_rx_push),
       .din  (sm1_rx_din),
-      .pop  (host_sm1_rx_pop),
+      .pop  (link_rx_pop[1]),
       .dout (sm1_rx_dout),
       .empty(sm1_rx_empty),
       .full (sm1_rx_full),
@@ -340,6 +360,9 @@ module tt_um_shadz2911_pio #(
       .rx_din        (sm1_rx_din),
       .rx_full       (sm1_rx_full),
       .rx_fifo_level (sm1_rx_level),
+      .tx_stall      (sm1_tx_stall),
+      .rx_stall      (sm1_rx_stall),
+      .timestamp     (timestamp),
       .pins_in   (pins_in),
       .pins_out  (sm1_pins_out),
       .pins_oe   (sm1_pins_oe),
@@ -364,8 +387,8 @@ module tt_um_shadz2911_pio #(
 
   fifo #(.WIDTH(32), .DEPTH(4)) u_sm2_tx_fifo (
       .clk(clk), .rst_n(rst_n),
-      .push (host_sm2_tx_push),
-      .din  (host_sm2_tx_din),
+      .push (link_tx_push[2]),
+      .din  (link_tx_din[95:64]),
       .pop  (sm2_tx_pop),
       .dout (sm2_tx_dout),
       .empty(sm2_tx_empty),
@@ -377,7 +400,7 @@ module tt_um_shadz2911_pio #(
       .clk(clk), .rst_n(rst_n),
       .push (sm2_rx_push),
       .din  (sm2_rx_din),
-      .pop  (host_sm2_rx_pop),
+      .pop  (link_rx_pop[2]),
       .dout (sm2_rx_dout),
       .empty(sm2_rx_empty),
       .full (sm2_rx_full),
@@ -414,6 +437,9 @@ module tt_um_shadz2911_pio #(
       .rx_din        (sm2_rx_din),
       .rx_full       (sm2_rx_full),
       .rx_fifo_level (sm2_rx_level),
+      .tx_stall      (sm2_tx_stall),
+      .rx_stall      (sm2_rx_stall),
+      .timestamp     (timestamp),
       .pins_in   (pins_in),
       .pins_out  (sm2_pins_out),
       .pins_oe   (sm2_pins_oe),
@@ -438,8 +464,8 @@ module tt_um_shadz2911_pio #(
 
   fifo #(.WIDTH(32), .DEPTH(4)) u_sm3_tx_fifo (
       .clk(clk), .rst_n(rst_n),
-      .push (host_sm3_tx_push),
-      .din  (host_sm3_tx_din),
+      .push (link_tx_push[3]),
+      .din  (link_tx_din[127:96]),
       .pop  (sm3_tx_pop),
       .dout (sm3_tx_dout),
       .empty(sm3_tx_empty),
@@ -451,7 +477,7 @@ module tt_um_shadz2911_pio #(
       .clk(clk), .rst_n(rst_n),
       .push (sm3_rx_push),
       .din  (sm3_rx_din),
-      .pop  (host_sm3_rx_pop),
+      .pop  (link_rx_pop[3]),
       .dout (sm3_rx_dout),
       .empty(sm3_rx_empty),
       .full (sm3_rx_full),
@@ -488,6 +514,9 @@ module tt_um_shadz2911_pio #(
       .rx_din        (sm3_rx_din),
       .rx_full       (sm3_rx_full),
       .rx_fifo_level (sm3_rx_level),
+      .tx_stall      (sm3_tx_stall),
+      .rx_stall      (sm3_rx_stall),
+      .timestamp     (timestamp),
       .pins_in   (pins_in),
       .pins_out  (sm3_pins_out),
       .pins_oe   (sm3_pins_oe),
@@ -497,6 +526,21 @@ module tt_um_shadz2911_pio #(
       .rdata_irq (sm3_rdata_irq)
   );
   /* verilator lint_on PINCONNECTEMPTY */
+
+  // ---------------- FIFO links ----------------
+  fifo_link u_fifo_link (
+      .link        (link),
+      .rx_dout     ({sm3_rx_dout, sm2_rx_dout, sm1_rx_dout, sm0_rx_dout}),
+      .rx_empty    ({sm3_rx_empty, sm2_rx_empty, sm1_rx_empty, sm0_rx_empty}),
+      .host_rx_pop ({host_sm3_rx_pop, host_sm2_rx_pop, host_sm1_rx_pop, host_sm0_rx_pop}),
+      .rx_pop      (link_rx_pop),
+      .src_linked  (src_linked),
+      .tx_full     ({sm3_tx_full, sm2_tx_full, sm1_tx_full, sm0_tx_full}),
+      .host_tx_push({host_sm3_tx_push, host_sm2_tx_push, host_sm1_tx_push, host_sm0_tx_push}),
+      .host_tx_din ({host_sm3_tx_din, host_sm2_tx_din, host_sm1_tx_din, host_sm0_tx_din}),
+      .tx_push     (link_tx_push),
+      .tx_din      (link_tx_din)
+  );
 
   // ---------------- IRQ flags, shared by all SMs ----------------
   irq_flags #(.NUM_SMS(4)) u_irq_flags (
@@ -522,7 +566,7 @@ module tt_um_shadz2911_pio #(
   assign uio_oe = pio_pins_oe ^ oe_invert;
 
   // ---- Outputs ----
-  assign uo_out  = {host_miso, 7'b0000000};  // uo_out[7] = host MISO
+  assign uo_out  = {host_miso, 6'b000000, trigger_out};  // uo_out[7] = host MISO, uo_out[0] = trigger
 
   // List all unused inputs to prevent warnings
   wire _unused = &{ena, ui_in[4:0],

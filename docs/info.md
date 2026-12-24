@@ -39,6 +39,10 @@ Write frames are `[1 aaaaaaa][32 data bits]`. Read frames are `[0 aaaaaaa][8 dum
 | `0x21` | `FSTAT` | R | FIFO flags, one bit per state machine: TX empty `[27:24]`, TX full `[19:16]`, RX empty `[11:8]`, RX full `[3:0]` |
 | `0x22` | `IRQ` | R/W | The 8 PIO IRQ flags; writing 1s clears them |
 | `0x23` | `OE_INVERT` | R/W | Per-pin output-enable inversion, for open-drain buses |
+| `0x24` | `FDEBUG` | R/W | Sticky FIFO errors, write 1 to clear: TX stall `[27:24]`, TX overflow `[19:16]`, RX underflow `[11:8]`, RX stall or dropped push `[3:0]` |
+| `0x25` | `TRIGGER` | R/W | Mask of IRQ flags that drive the trigger output `uo_out[0]` |
+| `0x26` | `TIME` | R/W | Free-running clock counter, shared by every state machine (`in` source `100`); a write zeroes it |
+| `0x27` | `LINK` | R/W | FIFO links, 3 bits per state machine's TX FIFO: `[2]` fed by another state machine's RX FIFO instead of the host, `[1:0]` which one. Several TX FIFOs on one source each get every word |
 | `0x30` / `0x40` | `TXF` | W | Push a word to the TX FIFO |
 | `0x31` / `0x41` | `RXF` | R | Read and pop a word from the RX FIFO |
 | `0x32` / `0x42` | `CLKDIV` | R/W | RP2040 layout; integer part only |
