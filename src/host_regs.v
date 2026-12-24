@@ -14,6 +14,8 @@ module host_regs (
     // Imem write port
     output wire sm0_mem_we,
     output wire sm1_mem_we,
+    output wire sm2_mem_we,
+    output wire sm3_mem_we,
     output wire [4:0] mem_waddr,
     output wire [15:0] mem_wdata,
 
@@ -43,8 +45,28 @@ module host_regs (
     output wire sm1_rx_pop,
     output reg [7:0] sm1_pindirs_init,
 
+    // SM2/SM3 TX/RX FIFOs
+    input wire [31:0] sm2_rx_dout,
+    input wire sm2_rx_empty,
+    input wire sm2_rx_full,
+    input wire sm2_tx_empty,
+    input wire sm2_tx_full,
+    output wire sm2_tx_push,
+    output wire [31:0] sm2_tx_din,
+    output wire sm2_rx_pop,
+    output reg [7:0] sm2_pindirs_init,
+    input wire [31:0] sm3_rx_dout,
+    input wire sm3_rx_empty,
+    input wire sm3_rx_full,
+    input wire sm3_tx_empty,
+    input wire sm3_tx_full,
+    output wire sm3_tx_push,
+    output wire [31:0] sm3_tx_din,
+    output wire sm3_rx_pop,
+    output reg [7:0] sm3_pindirs_init,
+
     // State machine enables
-    output reg [1:0] sm_enable,
+    output reg [3:0] sm_enable,
 
     // Per-pin output-enable inversion, like the RP2040's GPIO OEOVER = INVERT
     output reg [7:0] oe_invert,
@@ -73,7 +95,25 @@ module host_regs (
     output wire sm1_instr_exec,
     output reg [31:0] sm1_helper_ctrl,
     output reg [5:0] sm1_crc_width,
-    output reg [31:0] sm1_crc_poly
+    output reg [31:0] sm1_crc_poly,
+
+    // SM2/SM3 config: plain SMs, so no HELPERCTRL or CRC registers
+    output reg [31:0] sm2_clkdiv,
+    output reg [31:0] sm2_execctrl,
+    output reg [31:0] sm2_shiftctrl,
+    output reg [31:0] sm2_pinctrl,
+    output reg [4:0] sm2_start_pc,
+    output reg [7:0] sm2_pins_init,
+    output wire [15:0] sm2_instr,
+    output wire sm2_instr_exec,
+    output reg [31:0] sm3_clkdiv,
+    output reg [31:0] sm3_execctrl,
+    output reg [31:0] sm3_shiftctrl,
+    output reg [31:0] sm3_pinctrl,
+    output reg [4:0] sm3_start_pc,
+    output reg [7:0] sm3_pins_init,
+    output wire [15:0] sm3_instr,
+    output wire sm3_instr_exec
 );
 
 // Instruction memory and write control
@@ -85,8 +125,13 @@ assign write_req = req && we;
 assign read_req = req && !we;
 
 wire mem_write = write_req && (addr[6:5] == 2'b00);
-assign sm0_mem_we = mem_write && !wdata[17];
-assign sm1_mem_we = mem_write && !wdata[16];
+// wdata[19:16] picks the memories, one bit per SM; 0 writes all four
+wire [3:0] mem_sel = wdata[19:16];
+wire all_mems = mem_sel == 4'd0;
+assign sm0_mem_we = mem_write && (all_mems || mem_sel[0]);
+assign sm1_mem_we = mem_write && (all_mems || mem_sel[1]);
+assign sm2_mem_we = mem_write && (all_mems || mem_sel[2]);
+assign sm3_mem_we = mem_write && (all_mems || mem_sel[3]);
 assign mem_waddr = addr[4:0];
 assign mem_wdata = wdata[15:0];
 
@@ -106,15 +151,28 @@ assign sm0_instr = wdata[15:0];
 assign sm1_instr_exec = write_req  && (addr == 7'h4A);
 assign sm1_instr = wdata[15:0];
 
+assign sm2_tx_push = write_req && (addr == 7'h50);
+assign sm2_tx_din = wdata;
+assign sm2_rx_pop = read_req && (addr == 7'h51);
+assign sm2_instr_exec = write_req && (addr == 7'h5A);
+assign sm2_instr = wdata[15:0];
+
+assign sm3_tx_push = write_req && (addr == 7'h60);
+assign sm3_tx_din = wdata;
+assign sm3_rx_pop = read_req && (addr == 7'h61);
+assign sm3_instr_exec = write_req && (addr == 7'h6A);
+assign sm3_instr = wdata[15:0];
+
 // rdata assignment
 
 always @(*) begin
     case (addr)
-        7'h20: rdata = {30'd0, sm_enable};
-        7'h21: rdata = {6'd0, sm1_tx_empty, sm0_tx_empty,
-                6'd0, sm1_tx_full,  sm0_tx_full,
-                6'd0, sm1_rx_empty, sm0_rx_empty,
-                6'd0, sm1_rx_full,  sm0_rx_full};
+        7'h20: rdata = {28'd0, sm_enable};
+        // RP2040 FSTAT layout
+        7'h21: rdata = {4'd0, sm3_tx_empty, sm2_tx_empty, sm1_tx_empty, sm0_tx_empty,
+                4'd0, sm3_tx_full,  sm2_tx_full,  sm1_tx_full,  sm0_tx_full,
+                4'd0, sm3_rx_empty, sm2_rx_empty, sm1_rx_empty, sm0_rx_empty,
+                4'd0, sm3_rx_full,  sm2_rx_full,  sm1_rx_full,  sm0_rx_full};
         7'h22: rdata = {24'd0, rdata_irq};
         7'h23: rdata = {24'd0, oe_invert};
         7'h31: rdata = sm0_rx_empty ? 32'd0 : sm0_rx_dout;
@@ -139,6 +197,22 @@ always @(*) begin
         7'h4B: rdata = sm1_helper_ctrl;
         7'h4C: rdata = {26'd0, sm1_crc_width};
         7'h4D: rdata = sm1_crc_poly;
+        7'h51: rdata = sm2_rx_empty ? 32'd0 : sm2_rx_dout;
+        7'h52: rdata = sm2_clkdiv;
+        7'h53: rdata = sm2_execctrl;
+        7'h54: rdata = sm2_shiftctrl;
+        7'h55: rdata = sm2_pinctrl;
+        7'h56: rdata = {27'd0, sm2_start_pc};
+        7'h58: rdata = {24'd0, sm2_pins_init};
+        7'h59: rdata = {24'd0, sm2_pindirs_init};
+        7'h61: rdata = sm3_rx_empty ? 32'd0 : sm3_rx_dout;
+        7'h62: rdata = sm3_clkdiv;
+        7'h63: rdata = sm3_execctrl;
+        7'h64: rdata = sm3_shiftctrl;
+        7'h65: rdata = sm3_pinctrl;
+        7'h66: rdata = {27'd0, sm3_start_pc};
+        7'h68: rdata = {24'd0, sm3_pins_init};
+        7'h69: rdata = {24'd0, sm3_pindirs_init};
         default: rdata = 32'd0;
     endcase
 end
@@ -151,10 +225,10 @@ assign clear_irq = (addr == 7'h22) && write_req ? wdata[7:0] : 8'd0;
 
 always @(posedge clk) begin
     if (!rst_n) begin
-        sm_enable <= 2'b00;
+        sm_enable <= 4'b0000;
         oe_invert <= 8'd0;  // no inversion, so every pin starts released
     end else begin
-        sm_enable <= write_req && (addr == 7'h20) ? wdata[1:0] : sm_enable;
+        sm_enable <= write_req && (addr == 7'h20) ? wdata[3:0] : sm_enable;
         oe_invert <= write_req && (addr == 7'h23) ? wdata[7:0] : oe_invert;
     end
 end
@@ -183,6 +257,20 @@ always @(posedge clk) begin
         sm1_helper_ctrl <= 32'd0;
         sm1_crc_width <= 6'd0;
         sm1_crc_poly <= 32'd0;
+        sm2_clkdiv <= 32'h0001_0000;
+        sm2_execctrl <= 32'h0001_F000;
+        sm2_shiftctrl <= 32'h000C_0000;
+        sm2_pinctrl <= 32'h1400_0000;
+        sm2_start_pc <= 5'd0;
+        sm2_pins_init <= 8'hFF;
+        sm2_pindirs_init <= 8'd0;
+        sm3_clkdiv <= 32'h0001_0000;
+        sm3_execctrl <= 32'h0001_F000;
+        sm3_shiftctrl <= 32'h000C_0000;
+        sm3_pinctrl <= 32'h1400_0000;
+        sm3_start_pc <= 5'd0;
+        sm3_pins_init <= 8'hFF;
+        sm3_pindirs_init <= 8'd0;
     end else begin
         sm0_clkdiv <= write_req && (addr == 7'h32) ? wdata : sm0_clkdiv;
         sm0_execctrl <= write_req && (addr == 7'h33) ? wdata : sm0_execctrl;
@@ -204,6 +292,20 @@ always @(posedge clk) begin
         sm1_helper_ctrl <= write_req && (addr == 7'h4B) ? wdata : sm1_helper_ctrl;
         sm1_crc_width <= write_req && (addr == 7'h4C) ? wdata[5:0] : sm1_crc_width;
         sm1_crc_poly <= write_req && (addr == 7'h4D) ? wdata : sm1_crc_poly;
+        sm2_clkdiv <= write_req && (addr == 7'h52) ? wdata : sm2_clkdiv;
+        sm2_execctrl <= write_req && (addr == 7'h53) ? wdata : sm2_execctrl;
+        sm2_shiftctrl <= write_req && (addr == 7'h54) ? wdata : sm2_shiftctrl;
+        sm2_pinctrl <= write_req && (addr == 7'h55) ? wdata : sm2_pinctrl;
+        sm2_start_pc <= write_req && (addr == 7'h56) ? wdata[4:0] : sm2_start_pc;
+        sm2_pins_init <= write_req && (addr == 7'h58) ? wdata[7:0] : sm2_pins_init;
+        sm2_pindirs_init <= write_req && (addr == 7'h59) ? wdata[7:0] : sm2_pindirs_init;
+        sm3_clkdiv <= write_req && (addr == 7'h62) ? wdata : sm3_clkdiv;
+        sm3_execctrl <= write_req && (addr == 7'h63) ? wdata : sm3_execctrl;
+        sm3_shiftctrl <= write_req && (addr == 7'h64) ? wdata : sm3_shiftctrl;
+        sm3_pinctrl <= write_req && (addr == 7'h65) ? wdata : sm3_pinctrl;
+        sm3_start_pc <= write_req && (addr == 7'h66) ? wdata[4:0] : sm3_start_pc;
+        sm3_pins_init <= write_req && (addr == 7'h68) ? wdata[7:0] : sm3_pins_init;
+        sm3_pindirs_init <= write_req && (addr == 7'h69) ? wdata[7:0] : sm3_pindirs_init;
     end
 end
 

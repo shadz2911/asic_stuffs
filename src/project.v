@@ -19,15 +19,12 @@ module tt_um_shadz2911_pio #(
     input  wire       rst_n     // reset_n - low to reset
 );
 
-  // Two state machines, each with its own instruction memory:
-  //   SM0 = UART TX (programs/uart_tx.pio,      words 0..3) -> uio[0]
-  //   SM1 = UART RX (programs/uart_rx_mini.pio, words 4..7) <- uio[1]
-  // Each SM has its own TX and RX FIFO. No host interface yet, so the system
-  // side of every FIFO is tied off.
+  // Four state machines, each with its own instruction memory and TX/RX FIFOs.
+  // SM0 and SM1 have the protocol helpers; SM2 and SM3 are plain.
 
   // ---- Instruction fetch ----
-  wire [4:0]  sm0_instr_addr, sm1_instr_addr;
-  wire [15:0] sm0_instr_data, sm1_instr_data;
+  wire [4:0]  sm0_instr_addr, sm1_instr_addr, sm2_instr_addr, sm3_instr_addr;
+  wire [15:0] sm0_instr_data, sm1_instr_data, sm2_instr_data, sm3_instr_data;
 
   // ---- FIFOs: smN_tx = system -> SM, smN_rx = SM -> system ----
   wire        sm0_tx_pop, sm0_tx_empty, sm0_tx_full, sm0_rx_push, sm0_rx_empty, sm0_rx_full;
@@ -36,18 +33,25 @@ module tt_um_shadz2911_pio #(
   wire        sm1_tx_pop, sm1_tx_empty, sm1_tx_full, sm1_rx_push, sm1_rx_empty, sm1_rx_full;
   wire [31:0] sm1_tx_dout, sm1_rx_din, sm1_rx_dout;
   wire [2:0]  sm1_tx_level, sm1_rx_level;
+  wire        sm2_tx_pop, sm2_tx_empty, sm2_tx_full, sm2_rx_push, sm2_rx_empty, sm2_rx_full;
+  wire [31:0] sm2_tx_dout, sm2_rx_din, sm2_rx_dout;
+  wire [2:0]  sm2_tx_level, sm2_rx_level;
+  wire        sm3_tx_pop, sm3_tx_empty, sm3_tx_full, sm3_rx_push, sm3_rx_empty, sm3_rx_full;
+  wire [31:0] sm3_tx_dout, sm3_rx_din, sm3_rx_dout;
+  wire [2:0]  sm3_tx_level, sm3_rx_level;
 
   // ---- Pins ----
   wire [7:0] pins_in;  // uio_in after the synchroniser; PIO pin N = uio[N]
   wire [7:0] sm0_pins_out, sm0_pins_oe, sm1_pins_out, sm1_pins_oe;
+  wire [7:0] sm2_pins_out, sm2_pins_oe, sm3_pins_out, sm3_pins_oe;
   wire [7:0] pio_pins_oe;  // combined PIO enables, before the per-pin inversion
   wire [7:0] oe_invert;
 
   // ---- IRQ flags ----
-  wire [2:0] sm0_addr_irq, sm1_addr_irq;
-  wire       sm0_we_irq, sm1_we_irq;
-  wire       sm0_wdata_irq, sm1_wdata_irq;
-  wire       sm0_rdata_irq, sm1_rdata_irq;
+  wire [2:0] sm0_addr_irq, sm1_addr_irq, sm2_addr_irq, sm3_addr_irq;
+  wire       sm0_we_irq, sm1_we_irq, sm2_we_irq, sm3_we_irq;
+  wire       sm0_wdata_irq, sm1_wdata_irq, sm2_wdata_irq, sm3_wdata_irq;
+  wire       sm0_rdata_irq, sm1_rdata_irq, sm2_rdata_irq, sm3_rdata_irq;
   wire [7:0] host_clear_irq;
   wire [7:0] host_flags_irq;
 
@@ -58,15 +62,17 @@ module tt_um_shadz2911_pio #(
   wire        host_miso;
 
   // ---- Host interface: host_regs -> rest of the chip ----
-  wire        sm0_mem_we, sm1_mem_we;
+  wire        sm0_mem_we, sm1_mem_we, sm2_mem_we, sm3_mem_we;
   wire [4:0]  mem_waddr;
   wire [15:0] mem_wdata;
   wire        host_sm0_tx_push;
   wire [31:0] host_sm0_tx_din;
   wire        host_sm1_tx_push;
   wire [31:0] host_sm1_tx_din;
-  wire        host_sm0_rx_pop, host_sm1_rx_pop;
-  wire [1:0]  sm_enable;
+  wire        host_sm2_tx_push, host_sm3_tx_push;
+  wire [31:0] host_sm2_tx_din, host_sm3_tx_din;
+  wire        host_sm0_rx_pop, host_sm1_rx_pop, host_sm2_rx_pop, host_sm3_rx_pop;
+  wire [3:0]  sm_enable;
   wire [31:0] sm0_clkdiv, sm0_execctrl, sm0_shiftctrl, sm0_pinctrl;
   wire [31:0] sm1_clkdiv, sm1_execctrl, sm1_shiftctrl, sm1_pinctrl;
   wire [4:0]  sm0_start_pc, sm1_start_pc;
@@ -77,6 +83,12 @@ module tt_um_shadz2911_pio #(
   wire        sm0_can_sending, sm1_can_sending;
   wire [31:0] sm0_helper_ctrl, sm1_helper_ctrl, sm0_crc_poly, sm1_crc_poly;
   wire [5:0]  sm0_crc_width, sm1_crc_width;
+  wire [31:0] sm2_clkdiv, sm2_execctrl, sm2_shiftctrl, sm2_pinctrl;
+  wire [31:0] sm3_clkdiv, sm3_execctrl, sm3_shiftctrl, sm3_pinctrl;
+  wire [4:0]  sm2_start_pc, sm3_start_pc;
+  wire [7:0]  sm2_pins_init, sm3_pins_init, sm2_pindirs_init, sm3_pindirs_init;
+  wire [15:0] sm2_instr_forced, sm3_instr_forced;
+  wire        sm2_instr_exec, sm3_instr_exec;
 
   sync2 #(.WIDTH(8)) sync_pin_ins (
     .clk(clk),
@@ -111,6 +123,8 @@ module tt_um_shadz2911_pio #(
       .rdata_irq  (host_flags_irq),
       .sm0_mem_we (sm0_mem_we),
       .sm1_mem_we (sm1_mem_we),
+      .sm2_mem_we (sm2_mem_we),
+      .sm3_mem_we (sm3_mem_we),
       .mem_waddr  (mem_waddr),
       .mem_wdata  (mem_wdata),
       .sm0_tx_push(host_sm0_tx_push),
@@ -154,6 +168,40 @@ module tt_um_shadz2911_pio #(
       .sm1_instr_exec(sm1_instr_exec),
       .sm1_helper_ctrl(sm1_helper_ctrl),
       .sm1_crc_width(sm1_crc_width),
+      .sm2_tx_push(host_sm2_tx_push),
+      .sm2_tx_din (host_sm2_tx_din),
+      .sm2_rx_dout (sm2_rx_dout),
+      .sm2_rx_empty(sm2_rx_empty),
+      .sm2_rx_full (sm2_rx_full),
+      .sm2_tx_empty(sm2_tx_empty),
+      .sm2_tx_full (sm2_tx_full),
+      .sm2_rx_pop  (host_sm2_rx_pop),
+      .sm2_clkdiv   (sm2_clkdiv),
+      .sm2_execctrl (sm2_execctrl),
+      .sm2_shiftctrl(sm2_shiftctrl),
+      .sm2_pinctrl  (sm2_pinctrl),
+      .sm2_start_pc (sm2_start_pc),
+      .sm2_pins_init(sm2_pins_init),
+      .sm2_pindirs_init(sm2_pindirs_init),
+      .sm2_instr    (sm2_instr_forced),
+      .sm2_instr_exec(sm2_instr_exec),
+      .sm3_tx_push(host_sm3_tx_push),
+      .sm3_tx_din (host_sm3_tx_din),
+      .sm3_rx_dout (sm3_rx_dout),
+      .sm3_rx_empty(sm3_rx_empty),
+      .sm3_rx_full (sm3_rx_full),
+      .sm3_tx_empty(sm3_tx_empty),
+      .sm3_tx_full (sm3_tx_full),
+      .sm3_rx_pop  (host_sm3_rx_pop),
+      .sm3_clkdiv   (sm3_clkdiv),
+      .sm3_execctrl (sm3_execctrl),
+      .sm3_shiftctrl(sm3_shiftctrl),
+      .sm3_pinctrl  (sm3_pinctrl),
+      .sm3_start_pc (sm3_start_pc),
+      .sm3_pins_init(sm3_pins_init),
+      .sm3_pindirs_init(sm3_pindirs_init),
+      .sm3_instr    (sm3_instr_forced),
+      .sm3_instr_exec(sm3_instr_exec),
       .sm1_crc_poly (sm1_crc_poly)
   );
 
@@ -301,21 +349,171 @@ module tt_um_shadz2911_pio #(
       .rdata_irq (sm1_rdata_irq)
   );
 
-  // ---------------- IRQ flags, shared by both SMs ----------------
-  irq_flags #(.NUM_SMS(2)) u_irq_flags (
+
+  // ---------------- SM2: plain, no helpers ----------------
+  instr_mem #(
+      .INIT_FILE(PROGRAM_HEX)
+  ) u_sm2_instr_mem (
       .clk  (clk),
-      .rst_n(rst_n),
-      .addr ({sm1_addr_irq, sm0_addr_irq}),
-      .we   ({sm1_we_irq, sm0_we_irq}),
-      .wdata({sm1_wdata_irq, sm0_wdata_irq}),
-      .host_clear(host_clear_irq),
-      .flags_out (host_flags_irq),
-      .rdata({sm1_rdata_irq, sm0_rdata_irq})
+      .we   (sm2_mem_we),
+      .waddr(mem_waddr),
+      .wdata(mem_wdata),
+      .raddr(sm2_instr_addr),
+      .rdata(sm2_instr_data)
   );
 
-  pin_mux uio_mux (
-    .sm_pins_out({sm1_pins_out, sm0_pins_out}),
-    .sm_pins_oe({sm1_pins_oe, sm0_pins_oe}),
+  fifo #(.WIDTH(32), .DEPTH(4)) u_sm2_tx_fifo (
+      .clk(clk), .rst_n(rst_n),
+      .push (host_sm2_tx_push),
+      .din  (host_sm2_tx_din),
+      .pop  (sm2_tx_pop),
+      .dout (sm2_tx_dout),
+      .empty(sm2_tx_empty),
+      .full (sm2_tx_full),
+      .level(sm2_tx_level)
+  );
+
+  fifo #(.WIDTH(32), .DEPTH(4)) u_sm2_rx_fifo (
+      .clk(clk), .rst_n(rst_n),
+      .push (sm2_rx_push),
+      .din  (sm2_rx_din),
+      .pop  (host_sm2_rx_pop),
+      .dout (sm2_rx_dout),
+      .empty(sm2_rx_empty),
+      .full (sm2_rx_full),
+      .level(sm2_rx_level)
+  );
+
+  /* verilator lint_off PINCONNECTEMPTY */
+  pio_sm #(.HAS_HELPERS(0)) u_sm2 (
+      .clk       (clk),
+      .rst_n     (rst_n),
+      .enable    (sm_enable[2]),
+      .sm_num    (2'd2),
+      .clkdiv    (sm2_clkdiv),
+      .execctrl  (sm2_execctrl),
+      .shiftctrl (sm2_shiftctrl),
+      .pinctrl   (sm2_pinctrl),
+      .start_pc  (sm2_start_pc),
+      .pins_init (sm2_pins_init),
+      .pindirs_init(sm2_pindirs_init),
+      .helper_ctrl(32'd0),
+      .crc_width (6'd0),
+      .crc_poly  (32'd0),
+      .can_sending  (),
+      .other_sending(1'b0),
+      .instr_addr(sm2_instr_addr),
+      .instr_mem (sm2_instr_data),
+      .instr_forced(sm2_instr_forced),
+      .instr_exec(sm2_instr_exec),
+      .tx_pop        (sm2_tx_pop),
+      .tx_dout       (sm2_tx_dout),
+      .tx_empty      (sm2_tx_empty),
+      .tx_fifo_level (sm2_tx_level),
+      .rx_push       (sm2_rx_push),
+      .rx_din        (sm2_rx_din),
+      .rx_full       (sm2_rx_full),
+      .rx_fifo_level (sm2_rx_level),
+      .pins_in   (pins_in),
+      .pins_out  (sm2_pins_out),
+      .pins_oe   (sm2_pins_oe),
+      .addr_irq  (sm2_addr_irq),
+      .we_irq    (sm2_we_irq),
+      .wdata_irq (sm2_wdata_irq),
+      .rdata_irq (sm2_rdata_irq)
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
+  // ---------------- SM3: plain, no helpers ----------------
+  instr_mem #(
+      .INIT_FILE(PROGRAM_HEX)
+  ) u_sm3_instr_mem (
+      .clk  (clk),
+      .we   (sm3_mem_we),
+      .waddr(mem_waddr),
+      .wdata(mem_wdata),
+      .raddr(sm3_instr_addr),
+      .rdata(sm3_instr_data)
+  );
+
+  fifo #(.WIDTH(32), .DEPTH(4)) u_sm3_tx_fifo (
+      .clk(clk), .rst_n(rst_n),
+      .push (host_sm3_tx_push),
+      .din  (host_sm3_tx_din),
+      .pop  (sm3_tx_pop),
+      .dout (sm3_tx_dout),
+      .empty(sm3_tx_empty),
+      .full (sm3_tx_full),
+      .level(sm3_tx_level)
+  );
+
+  fifo #(.WIDTH(32), .DEPTH(4)) u_sm3_rx_fifo (
+      .clk(clk), .rst_n(rst_n),
+      .push (sm3_rx_push),
+      .din  (sm3_rx_din),
+      .pop  (host_sm3_rx_pop),
+      .dout (sm3_rx_dout),
+      .empty(sm3_rx_empty),
+      .full (sm3_rx_full),
+      .level(sm3_rx_level)
+  );
+
+  /* verilator lint_off PINCONNECTEMPTY */
+  pio_sm #(.HAS_HELPERS(0)) u_sm3 (
+      .clk       (clk),
+      .rst_n     (rst_n),
+      .enable    (sm_enable[3]),
+      .sm_num    (2'd3),
+      .clkdiv    (sm3_clkdiv),
+      .execctrl  (sm3_execctrl),
+      .shiftctrl (sm3_shiftctrl),
+      .pinctrl   (sm3_pinctrl),
+      .start_pc  (sm3_start_pc),
+      .pins_init (sm3_pins_init),
+      .pindirs_init(sm3_pindirs_init),
+      .helper_ctrl(32'd0),
+      .crc_width (6'd0),
+      .crc_poly  (32'd0),
+      .can_sending  (),
+      .other_sending(1'b0),
+      .instr_addr(sm3_instr_addr),
+      .instr_mem (sm3_instr_data),
+      .instr_forced(sm3_instr_forced),
+      .instr_exec(sm3_instr_exec),
+      .tx_pop        (sm3_tx_pop),
+      .tx_dout       (sm3_tx_dout),
+      .tx_empty      (sm3_tx_empty),
+      .tx_fifo_level (sm3_tx_level),
+      .rx_push       (sm3_rx_push),
+      .rx_din        (sm3_rx_din),
+      .rx_full       (sm3_rx_full),
+      .rx_fifo_level (sm3_rx_level),
+      .pins_in   (pins_in),
+      .pins_out  (sm3_pins_out),
+      .pins_oe   (sm3_pins_oe),
+      .addr_irq  (sm3_addr_irq),
+      .we_irq    (sm3_we_irq),
+      .wdata_irq (sm3_wdata_irq),
+      .rdata_irq (sm3_rdata_irq)
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
+  // ---------------- IRQ flags, shared by all SMs ----------------
+  irq_flags #(.NUM_SMS(4)) u_irq_flags (
+      .clk  (clk),
+      .rst_n(rst_n),
+      .addr ({sm3_addr_irq, sm2_addr_irq, sm1_addr_irq, sm0_addr_irq}),
+      .we   ({sm3_we_irq, sm2_we_irq, sm1_we_irq, sm0_we_irq}),
+      .wdata({sm3_wdata_irq, sm2_wdata_irq, sm1_wdata_irq, sm0_wdata_irq}),
+      .host_clear(host_clear_irq),
+      .flags_out (host_flags_irq),
+      .rdata({sm3_rdata_irq, sm2_rdata_irq, sm1_rdata_irq, sm0_rdata_irq})
+  );
+
+  // The highest-numbered SM driving a pin wins
+  pin_mux #(.NUM_SMS(4)) uio_mux (
+    .sm_pins_out({sm3_pins_out, sm2_pins_out, sm1_pins_out, sm0_pins_out}),
+    .sm_pins_oe({sm3_pins_oe, sm2_pins_oe, sm1_pins_oe, sm0_pins_oe}),
     .pins_out(uio_out),
     .pins_oe(pio_pins_oe)
   );
@@ -328,6 +526,7 @@ module tt_um_shadz2911_pio #(
 
   // List all unused inputs to prevent warnings
   wire _unused = &{ena, ui_in[4:0],
-                   sm0_tx_level, sm0_rx_level, sm1_tx_level, sm1_rx_level, 1'b0};
+                   sm0_tx_level, sm0_rx_level, sm1_tx_level, sm1_rx_level,
+                   sm2_tx_level, sm2_rx_level, sm3_tx_level, sm3_rx_level, 1'b0};
 
 endmodule

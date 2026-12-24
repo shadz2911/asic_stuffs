@@ -21,7 +21,9 @@
 //
 // Clocking: everything runs on clk. The divided rate is NOT a clock - it is a
 // one-cycle enable pulse (clkdiv_tick) used as a clock enable.
-module pio_sm (
+module pio_sm #(
+    parameter HAS_HELPERS = 1  // 0: no helper_chain, and pins 8-13 read as 0
+) (
     input  wire        clk,
     input  wire        rst_n,
     input  wire        enable,       // state machine enabled (CTRL.SM_ENABLE)
@@ -102,7 +104,7 @@ module pio_sm (
   wire [31:0] status_value      = status_condition ? 32'hFFFF_FFFF : 32'h0000_0000;
 
   // HELPERCTRL (not an RP2040 register): the protocol helper chain
-  wire        helper_en       = helper_ctrl[0];
+  wire        helper_en       = (HAS_HELPERS != 0) && helper_ctrl[0];
   wire        nrzi_en         = helper_ctrl[1];
   wire        helper_low_speed = helper_ctrl[2];
   wire [2:0]  stuff_count     = helper_ctrl[5:3];   // 0 = no stuffing
@@ -459,6 +461,7 @@ module pio_sm (
 
   wire helper_dp, helper_dm, helper_oe;
 
+  generate if (HAS_HELPERS != 0) begin : g_helpers
   helper_chain u_helpers (
       .clk         (clk),
       .rst_n       (rst_n),
@@ -496,6 +499,19 @@ module pio_sm (
       .drv_dm      (helper_dm),
       .drv_oe      (helper_oe)
   );
+  end else begin : g_no_helpers
+    assign helper_hold = 1'b0;
+    assign helper_rd   = 6'd0;
+    assign helper_crc  = 32'd0;
+    assign can_sending = 1'b0;
+    assign helper_dp   = 1'b0;
+    assign helper_dm   = 1'b0;
+    assign helper_oe   = 1'b0;
+    wire _unused_helpers = &{helper_ctrl, crc_width, crc_poly, other_sending, nrzi_en,
+                             helper_low_speed, stuff_count, stuff_both, single_ended,
+                             ack_en, sample_point, bit_period, tx_slot, eop_slot,
+                             rx_consume, mov_val, hw_val, hw_mask, 1'b0};
+  end endgenerate
 
   // While the line driver is active it owns D+ and D-, like side-set beats OUT
   // (single-ended: only the TX pin, because the next one is RX)

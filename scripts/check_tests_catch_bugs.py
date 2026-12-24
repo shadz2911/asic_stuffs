@@ -131,8 +131,20 @@ BUGS = [
     ("sample point: bit monitor ignores it", "helper_chain.v", "(bit_period >> 3) : sample_at", "(bit_period >> 3) : (bit_period >> 1) + (bit_period >> 3)",
      "send[.]test_long"),
     ("sample point: ACK timer ignores it", "ack_driver.v", "{2'd0, sample_at}", "(bit_len >> 1)", "node[.]test_ack_starts"),
-    ("SM1's memory takes SM0's writes", "host_regs.v", "mem_write && !wdata[16]", "mem_write", "node[.]test_node_does"),
-    ("SM0's memory takes SM1's writes", "host_regs.v", "mem_write && !wdata[17]", "mem_write", "node[.]test_node_rec"),
+    ("SM1's memory takes SM0's writes", "host_regs.v", "sm1_mem_we = mem_write && (all_mems || mem_sel[1]);", "sm1_mem_we = mem_write;", "node[.]test_node_does"),
+    ("SM0's memory takes SM1's writes", "host_regs.v", "sm0_mem_we = mem_write && (all_mems || mem_sel[0]);", "sm0_mem_we = mem_write;", "node[.]test_node_rec"),
+    # four state machines
+    ("SM2's memory takes SM3's writes", "host_regs.v", "(all_mems || mem_sel[2]);", "(all_mems || mem_sel[2] || mem_sel[3]);", "four_sms"),
+    ("a write with no select misses SM3", "host_regs.v", "(all_mems || mem_sel[3]);", "mem_sel[3];", "four_sms"),
+    ("SM3 enabled by SM2's bit", "project.v", ".enable    (sm_enable[3])", ".enable    (sm_enable[2])", "four_sms"),
+    ("CTRL keeps only 2 enable bits", "host_regs.v", "? wdata[3:0] : sm_enable;", "? {2'b00, wdata[1:0]} : sm_enable;", "four_sms"),
+    ("FSTAT: SM2 and SM3 RX empty swapped", "host_regs.v", "4'd0, sm3_rx_empty, sm2_rx_empty,", "4'd0, sm2_rx_empty, sm3_rx_empty,", "four_sms"),
+    ("IRQ: SM3 thinks it is SM2", "project.v", ".sm_num    (2'd3)", ".sm_num    (2'd2)", "four_sms"),
+    ("IRQ flags only hear 2 SMs", "project.v", "irq_flags #(.NUM_SMS(4))", "irq_flags #(.NUM_SMS(2))", "four_sms"),
+    ("pin_mux only sees 2 SMs", "project.v", "pin_mux #(.NUM_SMS(4))", "pin_mux #(.NUM_SMS(2))", "four_sms"),
+    ("SM2 CLKDIV decoded at SM3's address", "host_regs.v", "(addr == 7'h52) ? wdata : sm2_clkdiv", "(addr == 7'h62) ? wdata : sm2_clkdiv", "four_sms"),
+    ("SM3 TXF push dead", "host_regs.v", "assign sm3_tx_push = write_req && (addr == 7'h60);", "assign sm3_tx_push = 1'b0;", "four_sms"),
+    ("SM2 forced instruction dead", "host_regs.v", "assign sm2_instr_exec = write_req && (addr == 7'h5A);", "assign sm2_instr_exec = 1'b0;", "four_sms"),
 ]
 
 

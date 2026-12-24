@@ -24,7 +24,7 @@ make -B GATES=yes                                    # gate-level; needs PDK_ROO
 
 - `PYTHONPATH=` clears a ROS path on the main dev machine that otherwise injects a pytest plugin and prints a misleading traceback.
 - `COCOTB_TEST_FILTER` passes through a shell, so parentheses and pipes in the regex break the command. It searches the whole name, module included (`test_spi.test_...`).
-- The full suite (216 tests in 16 modules, listed in `COCOTB_TEST_MODULES`) takes 10 to 20 minutes. To run one module, pass it as a make argument (`make -B COCOTB_TEST_MODULES=test_can`), because an environment variable doesn't override the Makefile. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
+- The full suite (225 tests in 17 modules, listed in `COCOTB_TEST_MODULES`) takes 10 to 20 minutes. To run one module, pass it as a make argument (`make -B COCOTB_TEST_MODULES=test_can`), because an environment variable doesn't override the Makefile. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
 - `python3 scripts/check_tests_catch_bugs.py` (venv active, from anywhere) adds known bugs to temporary copies of the repo and reports any the tests miss. Add a bug to its list when adding a feature. An entry can carry a fifth field, its own `COCOTB_TEST_FILTER`, so that it only runs the tests that should catch it. A full run takes about an hour. Don't edit `src/` while it runs, because it copies the repo when each bug starts.
 - `test/test_bit_stuffing.py` with `tb_bit_stuffing.v` and `Makefile.helpers` is a separate unit bench for the stuffer, unstuffer and bit counter: `PYTHONPATH= make -B -f Makefile.helpers`.
 - Failing tests made local `make` runs exit non-zero, but the template's CI comment says not to rely on that, so CI also runs `grep failure results.xml`. Read the `TESTS=` summary.
@@ -52,7 +52,7 @@ GDS hardening runs in the `gds` GitHub Action (`TinyTapeout/tt-gds-action@ihp-cm
 
 `src/project.v` (`tt_um_shadz2911_pio`) is structural only: it has Tiny Tapeout's fixed port list and wires the blocks together. It contains:
 
-- two `pio_sm` instances, each with its own `helper_chain` inside it
+- four `pio_sm` instances. SM0 and SM1 each have a `helper_chain` inside; SM2 and SM3 are built with `HAS_HELPERS = 0`, so they have no helpers and no `HELPERCTRL`/CRC registers
 - one TX and one RX `fifo` per SM
 - one 32-word `instr_mem` per SM (the RP2040 shares one)
 - the shared `irq_flags`
@@ -63,7 +63,7 @@ Pins:
 
 - Host SPI: `ui_in[7:5]` = SCK, CS_n, MOSI; `uo_out[7]` = MISO. The rest of `uo_out` is 0.
 - PIO pin N is `uio[N]`, for N = 0 to 7. All of `uio_in` goes through one `sync2`.
-- Outputs: `pin_mux` combines both SMs' pins, and the higher-numbered SM wins where both drive a pin (a CAN node relies on this for its ACK). `uio_oe` is the combined pindirs XOR `OE_INVERT`.
+- Outputs: `pin_mux` combines all four SMs' pins, and the highest-numbered SM wins where several drive a pin (a CAN node relies on this for its ACK, so keep SM2 and SM3 off the CAN TX pin). `uio_oe` is the combined pindirs XOR `OE_INVERT`.
 - With `OE_INVERT` set, pindir 1 releases the pin and pindir 0 pulls it low, which is how I2C runs open-drain.
 
 ### Program flow across files
@@ -88,19 +88,20 @@ The MCU controls everything over SPI mode 0, MSB first. `src/host_regs.v` is the
 - **Frames:** a write is `[1 aaaaaaa][32 data bits]`; a read is `[0 aaaaaaa][8 dummy bits][32 data bits on MISO]`. Holding CS_n low continues as a burst to the same address, and CS_n going high discards a partial frame.
 - **Reads:** `req` means "the word has been sent", so it only triggers the pop on `RXF`. It fires on the last data bit, and `miso_shift` reloads one cycle later for a burst. Popping any earlier makes a single read lose the next word.
 - **Registers:**
-  - `INSTR` `0x00-0x1F`: data bits `[17:16]` pick the memory: `00` both, `01` SM0 only, `10` SM1 only
-  - `CTRL` `0x20`: per-SM enable
+  - `INSTR` `0x00-0x1F`: data bits `[19:16]` pick the memories, one bit per SM (bit 16 = SM0); 0 writes all four
+  - `CTRL` `0x20`: per-SM enable, bits `[3:0]`
   - `FSTAT` `0x21`
   - `IRQ` `0x22`: read the 8 flags; writing 1s clears them
   - `OE_INVERT` `0x23`: per-pin output-enable inversion for open-drain buses
-- **Per-SM block** at `0x30` / `0x40`, by offset:
+- **Per-SM block** at `0x30` / `0x40` / `0x50` / `0x60`, by offset:
   - `0` `TXF`, `1` `RXF`
   - `2` `CLKDIV`, `3` `EXECCTRL`, `4` `SHIFTCTRL`, `5` `PINCTRL`
   - `6` `START_PC`
   - `8` `PINS_INIT`, `9` `PINDIRS_INIT`
   - `A` `INSTR` (a forced instruction; it runs only while the SM is enabled)
-  - `B` `HELPERCTRL`, `C` `CRC_WIDTH`, `D` `CRC_POLY`
-- **FSTAT bits** (SM0 is the lower bit of each pair): RX full `[1:0]`, RX empty `[9:8]`, TX full `[17:16]`, TX empty `[25:24]`.
+  - `B` `HELPERCTRL`, `C` `CRC_WIDTH`, `D` `CRC_POLY` (SM0 and SM1 only; they read as 0 on SM2 and SM3)
+- `0x70`-`0x7F` are free.
+- **FSTAT bits**, the RP2040 layout (SM0 is the lowest bit of each field): RX full `[3:0]`, RX empty `[11:8]`, TX full `[19:16]`, TX empty `[27:24]`.
 - **Startup:** SMs reset disabled. A disabled SM holds `pc` at `start_pc` and its pins at `PINS_INIT`, which resets to all high so UART lines idle correctly. Write config only while disabled.
 - **What survives a disable:** x, y, OSR and ISR are kept, and `pc` goes back to `start_pc`.
 - **SCK limits in simulation:** writes work at `clk/4`, but burst reads need `clk/6` or slower. That's with ideal pins and SCK lined up with `clk`; plan on `clk/8` for silicon.
@@ -222,7 +223,7 @@ The low time can't be shorter, because TDO changes on the TCK fall and needs 2 c
 ## Known gaps before submission
 
 - Timing fails in the slow corner: the GDS run of 2026-12-17 (20 ns clock) missed by 9.26 ns, on paths from the instruction memory read through decode and execute. The plan is to register that read once the features are done.
-- That run used 39.8% of 6x4 tiles. The design has since moved to 8x4 and gained CAN and a second instruction memory, and hasn't been measured again here.
+- That run used 39.8% of 6x4 tiles. A later run with CAN and two memories used 33% of 8x4. The four-SM design hasn't been hardened yet.
 - Gate-level simulation hasn't been done. Yosys isn't installed; ask before installing it.
 - `check_tests_catch_bugs.py` has no planted bugs for JTAG, SWD or PS/2, and two entries no longer match the code ("WAIT polarity flipped" and "helpers: stuffed bit lasts one clock").
 - The SPI CLKDIV 1 latency caveat (see JTAG above) isn't written up in `docs/`.
