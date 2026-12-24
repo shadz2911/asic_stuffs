@@ -78,6 +78,11 @@ module pio_sm #(
     // Shared free-running counter, read with IN source 100
     input  wire [31:0] timestamp,
 
+    // Seeded random (xorshift32), read with IN source 101; RANDSEED sets the state
+    input  wire        rand_seed_wr,
+    input  wire [31:0] rand_seed,
+    output reg  [31:0] rand_state,
+
     // Pins
     input  wire [7:0]  pins_in,
     output wire [7:0]  pins_out,
@@ -378,7 +383,7 @@ module pio_sm #(
       3'b010: in_src = y;
       3'b011: in_src = 32'd0;
       3'b100: in_src = timestamp;  // reserved on the RP2040
-      3'b101: ;
+      3'b101: in_src = rand_state;  // reserved on the RP2040
       3'b110: in_src = isr;
       3'b111: in_src = osr;
     endcase
@@ -428,20 +433,20 @@ module pio_sm #(
   //   write 9: 1 = send EOP                                read 9: bit ready or EOP seen
   //   write 10: CRC enable                                 read 10: EOP seen
   //   write 11: listen (receiver on)                       read 11: packet in progress
-  //                                                        read 12: stuffing error
+  //   write 12: 1 = stuffing off                           read 12: stuffing error
   //                                                        read 13: sent bit didn't match the bus
   // ------------------------------------------------------------------
   wire is_set_pins = (instr_data[15:13] == 3'b111) && (instr_data[7:5] == 3'b000);
   wire is_out_pins = (instr_data[15:13] == 3'b011) && (instr_data[7:5] == 3'b000);
   wire is_mov_pins = is_mov && (instr_data[7:5] == 3'b000);
 
-  // Which of helper pins 8-11 this instruction writes, and the value for each
-  reg [3:0] hw_mask, hw_val;
+  // Which of helper pins 8-12 this instruction writes, and the value for each
+  reg [4:0] hw_mask, hw_val;
   integer hq;
   always @(*) begin
-    hw_mask = 4'd0;
-    hw_val = 4'd0;
-    for (hq = 0; hq < 4; hq = hq + 1) begin
+    hw_mask = 5'd0;
+    hw_val = 5'd0;
+    for (hq = 0; hq < 5; hq = hq + 1) begin
       if (is_set_pins && (hq + 8 >= set_base32) && (hq + 8 - set_base32 < set_count32)) begin
         hw_mask[hq] = 1'b1;
         hw_val[hq] = instr_data[hq + 8 - set_base32];
@@ -464,6 +469,23 @@ module pio_sm #(
   wire eop_slot = helper_en && issue && hw_mask[1] && hw_val[1] && !stall_base;
   wire stall = stall_base || (helper_en && (hw_mask[0] || (hw_mask[1] && hw_val[1])) && helper_hold);
   wire completes = helper_en && issue && !stall;
+
+  // xorshift32 (Marsaglia 2003): a whole new value per step, so every IN gets a fresh one.
+  // It sticks at 0, so a 0 seed is swapped for a per-SM constant, which is also the reset seed.
+  wire [31:0] rand_default = 32'h2545_F491 ^ {30'd0, sm_num};
+  wire [31:0] xs1 = rand_state ^ (rand_state << 13);
+  wire [31:0] xs2 = xs1 ^ (xs1 >> 17);
+  wire [31:0] rand_next = xs2 ^ (xs2 << 5);
+  wire rand_step = issue && !stall && (instr_data[15:13] == 3'b010) && (instr_data[7:5] == 3'b101);
+
+  always @(posedge clk) begin
+    if (!rst_n)
+      rand_state <= rand_default;
+    else if (rand_seed_wr)
+      rand_state <= (rand_seed == 32'd0) ? rand_default : rand_seed;
+    else if (rand_step)
+      rand_state <= rand_next;
+  end
 
   // An IN from pins whose window covers pin 8 takes the received bit
   wire [5:0] in_count = (instr_data[4:0] == 5'd0) ? 6'd32 : {1'b0, instr_data[4:0]};
@@ -497,6 +519,8 @@ module pio_sm #(
       .crc_en_val  (hw_val[2]),
       .listen_wr   (completes && hw_mask[3]),
       .listen_val  (hw_val[3]),
+      .stuff_off_wr(completes && hw_mask[4]),
+      .stuff_off_val(hw_val[4]),
       .rx_consume  (rx_consume),
       .crc_load    (completes && is_mov && (instr_data[7:5] == 3'b011)),  // mov crc, <src>
       .crc_load_val(mov_val),

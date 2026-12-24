@@ -66,6 +66,11 @@ module tt_um_shadz2911_pio #(
   wire [3:0]   src_linked, link_tx_push, link_rx_pop;
   wire [127:0] link_tx_din;
 
+  // ---- Seeded random: one generator per SM ----
+  wire [3:0]   rand_seed_wr;
+  wire [31:0]  rand_seed;
+  wire [31:0]  sm0_rand_state, sm1_rand_state, sm2_rand_state, sm3_rand_state;
+
   // ---- Host interface: host_spi -> host_regs ----
   wire        host_req, host_wr;
   wire [6:0]  host_addr;
@@ -138,6 +143,9 @@ module tt_um_shadz2911_pio #(
       .trigger_out(trigger_out),
       .link       (link),
       .src_linked (src_linked),
+      .rand_seed_wr(rand_seed_wr),
+      .rand_seed  (rand_seed),
+      .rand_state ({sm3_rand_state, sm2_rand_state, sm1_rand_state, sm0_rand_state}),
       .sm0_mem_we (sm0_mem_we),
       .sm1_mem_we (sm1_mem_we),
       .sm2_mem_we (sm2_mem_we),
@@ -299,6 +307,9 @@ module tt_um_shadz2911_pio #(
       .tx_stall      (sm0_tx_stall),
       .rx_stall      (sm0_rx_stall),
       .timestamp     (timestamp),
+      .rand_seed_wr  (rand_seed_wr[0]),
+      .rand_seed     (rand_seed),
+      .rand_state    (sm0_rand_state),
       .pins_in   (pins_in),
       .pins_out  (sm0_pins_out),
       .pins_oe   (sm0_pins_oe),
@@ -363,6 +374,9 @@ module tt_um_shadz2911_pio #(
       .tx_stall      (sm1_tx_stall),
       .rx_stall      (sm1_rx_stall),
       .timestamp     (timestamp),
+      .rand_seed_wr  (rand_seed_wr[1]),
+      .rand_seed     (rand_seed),
+      .rand_state    (sm1_rand_state),
       .pins_in   (pins_in),
       .pins_out  (sm1_pins_out),
       .pins_oe   (sm1_pins_oe),
@@ -440,6 +454,9 @@ module tt_um_shadz2911_pio #(
       .tx_stall      (sm2_tx_stall),
       .rx_stall      (sm2_rx_stall),
       .timestamp     (timestamp),
+      .rand_seed_wr  (rand_seed_wr[2]),
+      .rand_seed     (rand_seed),
+      .rand_state    (sm2_rand_state),
       .pins_in   (pins_in),
       .pins_out  (sm2_pins_out),
       .pins_oe   (sm2_pins_oe),
@@ -517,6 +534,9 @@ module tt_um_shadz2911_pio #(
       .tx_stall      (sm3_tx_stall),
       .rx_stall      (sm3_rx_stall),
       .timestamp     (timestamp),
+      .rand_seed_wr  (rand_seed_wr[3]),
+      .rand_seed     (rand_seed),
+      .rand_state    (sm3_rand_state),
       .pins_in   (pins_in),
       .pins_out  (sm3_pins_out),
       .pins_oe   (sm3_pins_oe),

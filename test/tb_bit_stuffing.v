@@ -34,6 +34,7 @@ module tb_bit_stuffing ();
       .BOTH       (both),
       .data       (st_data),
       .w_pulse    (st_pulse),
+      .inhibit    (1'b0),
       .out        (st_out),
       .stuff      (st_stuff)
   );

@@ -24,7 +24,7 @@ make -B GATES=yes                                    # gate-level; needs PDK_ROO
 
 - `PYTHONPATH=` clears a ROS path on the main dev machine that otherwise injects a pytest plugin and prints a misleading traceback.
 - `COCOTB_TEST_FILTER` passes through a shell, so parentheses and pipes in the regex break the command. It searches the whole name, module included (`test_spi.test_...`).
-- The full suite (243 tests in 19 modules, listed in `COCOTB_TEST_MODULES`) takes 10 to 20 minutes. To run one module, pass it as a make argument (`make -B COCOTB_TEST_MODULES=test_can`), because an environment variable doesn't override the Makefile. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
+- The full suite (256 tests in 21 modules, listed in `COCOTB_TEST_MODULES`) takes 10 to 20 minutes. To run one module, pass it as a make argument (`make -B COCOTB_TEST_MODULES=test_can`), because an environment variable doesn't override the Makefile. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
 - `python3 scripts/check_tests_catch_bugs.py` (venv active, from anywhere) adds known bugs to temporary copies of the repo and reports any the tests miss. Add a bug to its list when adding a feature. An entry can carry a fifth field, its own `COCOTB_TEST_FILTER`, so that it only runs the tests that should catch it. A full run takes about an hour. Don't edit `src/` while it runs, because it copies the repo when each bug starts.
 - `test/test_bit_stuffing.py` with `tb_bit_stuffing.v` and `Makefile.helpers` is a separate unit bench for the stuffer, unstuffer and bit counter: `PYTHONPATH= make -B -f Makefile.helpers`.
 - Failing tests made local `make` runs exit non-zero, but the template's CI comment says not to rely on that, so CI also runs `grep failure results.xml`. Read the `TESTS=` summary.
@@ -101,7 +101,7 @@ The MCU controls everything over SPI mode 0, MSB first. `src/host_regs.v` is the
 - **Per-SM block** at `0x30` / `0x40` / `0x50` / `0x60`, by offset:
   - `0` `TXF`, `1` `RXF`
   - `2` `CLKDIV`, `3` `EXECCTRL`, `4` `SHIFTCTRL`, `5` `PINCTRL`
-  - `6` `START_PC`
+  - `6` `START_PC`, `7` `RANDSEED`: this SM's xorshift32 state. Programs read it with `in` source `101` (reserved on the RP2040), which takes the low n bits and steps it once; a stalled IN doesn't step it. A write sets it, and 0 becomes `0x2545F491 ^ SM number`, the reset value. A read returns the value the next IN gets
   - `8` `PINS_INIT`, `9` `PINDIRS_INIT`
   - `A` `INSTR` (a forced instruction; it runs only while the SM is enabled)
   - `B` `HELPERCTRL`, `C` `CRC_WIDTH`, `D` `CRC_POLY` (SM0 and SM1 only; they read as 0 on SM2 and SM3)
@@ -141,7 +141,7 @@ The program reaches the helpers through virtual pins 8 to 13:
 | 9 | 1 = send EOP (CAN: end of frame) | bit ready, or EOP |
 | 10 | CRC enable | EOP seen (use it as the JMP pin); CAN: bus idle |
 | 11 | listen | packet in progress |
-| 12 | — | stuffing error |
+| 12 | 1 = stuffing off: no stuffed bits, and the run count starts again on each bit. Sends stuffing errors and CAN error flags on purpose. A write applies to a bit sent by the same instruction; it clears when the SM is disabled | stuffing error |
 | 13 | — | CAN: a sent bit didn't match the bus |
 
 The CRC is a MOV operand that uses reserved codes: `mov crc, <src>` is destination `011`, and `mov <dst>, crc` is source `100`. An IN that covers pin 8 consumes the mailbox bit.
@@ -203,7 +203,7 @@ The spec is Bosch CAN 2.0, Part B. `can_rx` (32 words) and `can_tx` (20 words) m
 - **ACK:** the program marks the end of a frame by turning listen off during the last CRC bit. If the CRC is 0, there was no stuffing error and the other SM isn't sending, `ack_driver` drives the ACK slot. A stuffed bit after the CRC moves the slot one bit later.
 - **Sample point:** `helper_chain` turns `HELPERCTRL[15:12]` into clocks for the receiver, the bit monitor and the ACK timer. At 0 the bit monitor compares at 5/8 of the bit, not the middle.
 
-Not supported: sending error or overload frames, error counters, and resync while sending (so arbitration needs a crystal-accurate clock). The MCU should check the CRC of every received frame itself, because the words of a cut-off frame can run into the next one's.
+Not supported as such: error or overload frames, though a program can send an error flag with stuffing off (pin 12); error counters, and resync while sending (so arbitration needs a crystal-accurate clock). The MCU should check the CRC of every received frame itself, because the words of a cut-off frame can run into the next one's.
 
 Tests, on a wired-AND bus model:
 

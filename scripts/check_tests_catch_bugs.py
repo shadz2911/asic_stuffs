@@ -167,6 +167,19 @@ BUGS = [
     ("links: source field read one bit up", "fifo_link.v", "      src = link[3*d +: 2];\n      if (link[3*d + 2]) begin", "      src = link[3*d + 1 +: 2];\n      if (link[3*d + 2]) begin", "links"),
     ("links: blocked host write not flagged", "host_regs.v", "({sm3_tx_full, sm2_tx_full, sm1_tx_full, sm0_tx_full} | dst_linked)", "{sm3_tx_full, sm2_tx_full, sm1_tx_full, sm0_tx_full}", "links"),
     ("links: blocked RXF read returns data", "host_regs.v", "(sm0_rx_empty || src_linked[0]) ? 32'd0", "sm0_rx_empty ? 32'd0", "links"),
+    # seeded random
+    ("random: IN source 101 reads 0", "pio_sm.v", "3'b101: in_src = rand_state;", "3'b101: ;", "random"),
+    ("random: a stalled IN steps it", "pio_sm.v", "wire rand_step = issue && !stall &&", "wire rand_step = issue &&", "random"),
+    ("random: any IN steps it", "pio_sm.v", "(instr_data[15:13] == 3'b010) && (instr_data[7:5] == 3'b101);", "(instr_data[15:13] == 3'b010);", "random"),
+    ("random: first shift is 12", "pio_sm.v", "rand_state ^ (rand_state << 13)", "rand_state ^ (rand_state << 12)", "random"),
+    ("random: a 0 seed is kept", "pio_sm.v", "(rand_seed == 32'd0) ? rand_default : rand_seed", "rand_seed", "random"),
+    ("random: every SM resets to one seed", "pio_sm.v", "32'h2545_F491 ^ {30'd0, sm_num}", "32'h2545_F491", "random"),
+    ("random: SM2 and SM3 seeds swapped", "host_regs.v", "{write_req && (addr == 7'h67), write_req && (addr == 7'h57),", "{write_req && (addr == 7'h57), write_req && (addr == 7'h67),", "random"),
+    # stuffing off (helper pin 12)
+    ("stuffing off ignored", "bit_stuffer.v", ".restart    ((state == STUFF) || inhibit),", ".restart    (state == STUFF),", "bad_stuffing"),
+    ("pin 12 write not decoded", "pio_sm.v", "for (hq = 0; hq < 5; hq = hq + 1)", "for (hq = 0; hq < 4; hq = hq + 1)", "bad_stuffing"),
+    ("stuffing off lags its write by a bit", "helper_chain.v", ".inhibit    (stuff_off_wr ? stuff_off_val : stuff_off),", ".inhibit    (stuff_off),", "bad_stuffing"),
+    ("stuffing off survives a disable", "helper_chain.v", "        stuff_off <= 1'b0;", "        stuff_off <= stuff_off & rst_n;", "bad_stuffing"),
 ]
 
 

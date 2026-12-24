@@ -13,7 +13,7 @@ This chip runs communication protocols as small programs rather than fixed logic
 
 State machines 0 and 1 also have protocol helpers, which a program reaches through virtual pins 8 to 13. They include a bit stuffer and unstuffer, an NRZI encoder and decoder, a differential line driver and receiver with end-of-packet handling, and a CRC engine of configurable width. With these, a program can run USB-style links that would be too fast or too long for 32 instructions.
 
-A single-ended mode adapts the same helpers to CAN and adds what a CAN node must do within a bit time: detect an idle bus, stop sending when it loses arbitration, and acknowledge good frames. The sample point within a bit is adjustable. With SM0 sending and SM1 receiving, the chip acts as a CAN 2.0 node. It doesn't send error frames.
+A single-ended mode adapts the same helpers to CAN and adds what a CAN node must do within a bit time: detect an idle bus, stop sending when it loses arbitration, and acknowledge good frames. The sample point within a bit is adjustable. With SM0 sending and SM1 receiving, the chip acts as a CAN 2.0 node. For testing, stuffing can be switched off mid-frame to send stuffing errors or CAN error flags on purpose.
 
 A host microcontroller controls the chip over SPI (mode 0, MSB first). It loads programs, writes configuration, starts the state machines and exchanges data through the FIFOs.
 
@@ -50,6 +50,7 @@ Write frames are `[1 aaaaaaa][32 data bits]`. Read frames are `[0 aaaaaaa][8 dum
 | `0x34` / `0x44` | `SHIFTCTRL` | R/W | RP2040 layout |
 | `0x35` / `0x45` | `PINCTRL` | R/W | RP2040 layout |
 | `0x36` / `0x46` | `START_PC` | R/W | Program start address |
+| `0x37` / `0x47` | `RANDSEED` | R/W | Seed and state of this state machine's random generator (xorshift32, `in` source `101`). A write of 0 sets a fixed non-zero seed |
 | `0x38` / `0x48` | `PINS_INIT` | R/W | Pin levels while the state machine is disabled |
 | `0x39` / `0x49` | `PINDIRS_INIT` | R/W | Pin directions while the state machine is disabled |
 | `0x3A` / `0x4A` | `INSTR` | W | Execute this instruction now (state machine enabled) |

@@ -33,6 +33,8 @@ module helper_chain (
     input wire crc_en_val,
     input wire listen_wr,         // pin 11 written
     input wire listen_val,
+    input wire stuff_off_wr,      // pin 12 written: 1 = stuffing off (stuffing errors, CAN error flags)
+    input wire stuff_off_val,
     input wire rx_consume,        // an IN read pin 8
     input wire crc_load,          // mov crc, <src>
     input wire [31:0] crc_load_val,
@@ -49,7 +51,7 @@ module helper_chain (
     output wire drv_oe
 );
 
-reg crc_en, listen, rx_bit, rx_ready, eop_seen, rx_error;
+reg crc_en, listen, rx_bit, rx_ready, eop_seen, rx_error, stuff_off;
 reg [15:0] stuff_timer;  // holds the SM for the rest of a stuffed bit's slot
 wire stuff_en = (stuff_count != 3'd0);
 
@@ -77,6 +79,7 @@ bit_stuffer u_stuffer (
     .BOTH       (both),
     .data       (tx_bit),
     .w_pulse    (tx_pulse && stuff_en),
+    .inhibit    (stuff_off_wr ? stuff_off_val : stuff_off),  // a write applies to a bit sent by the same instruction
     .out        (st_out),
     .stuff      (st_stuff)
 );
@@ -229,6 +232,7 @@ always @(posedge clk) begin
     if (!rst_n || !enable) begin
         crc_en <= 1'b0;
         listen <= 1'b0;
+        stuff_off <= 1'b0;
         rx_bit <= 1'b0;
         rx_ready <= 1'b0;
         eop_seen <= 1'b0;
@@ -238,6 +242,8 @@ always @(posedge clk) begin
             crc_en <= crc_en_val;
         if (listen_wr)
             listen <= listen_val;
+        if (stuff_off_wr)
+            stuff_off <= stuff_off_val;
 
         if (listen_wr && listen_val) begin
             // starting to listen: forget the last packet

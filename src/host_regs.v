@@ -35,6 +35,11 @@ module host_regs (
     output reg [11:0] link,
     input wire [3:0] src_linked,
 
+    // RANDSEED (offset 7 of each SM block): write strobes, and each SM's generator state to read
+    output wire [3:0] rand_seed_wr,
+    output wire [31:0] rand_seed,
+    input wire [127:0] rand_state,
+
     // SM0 TX/RX FIFOs
     input wire [31:0] sm0_rx_dout,
     input wire sm0_rx_empty,
@@ -173,6 +178,10 @@ assign sm3_tx_push = write_req && (addr == 7'h60);
 assign sm3_tx_din = wdata;
 assign sm3_rx_pop = read_req && (addr == 7'h61);
 assign sm3_instr_exec = write_req && (addr == 7'h6A);
+
+assign rand_seed_wr = {write_req && (addr == 7'h67), write_req && (addr == 7'h57),
+                       write_req && (addr == 7'h47), write_req && (addr == 7'h37)};
+assign rand_seed = wdata;
 assign sm3_instr = wdata[15:0];
 
 // FDEBUG (RP2040 3.7): sticky, write 1 to clear; a new event beats a clear
@@ -238,6 +247,7 @@ always @(*) begin
         7'h34: rdata = sm0_shiftctrl;
         7'h35: rdata = sm0_pinctrl;
         7'h36: rdata = {27'd0, sm0_start_pc};
+        7'h37: rdata = rand_state[31:0];
         7'h38: rdata = {24'd0, sm0_pins_init};
         7'h39: rdata = {24'd0, sm0_pindirs_init};
         7'h3B: rdata = sm0_helper_ctrl;
@@ -249,6 +259,7 @@ always @(*) begin
         7'h44: rdata = sm1_shiftctrl;
         7'h45: rdata = sm1_pinctrl;
         7'h46: rdata = {27'd0, sm1_start_pc};
+        7'h47: rdata = rand_state[63:32];
         7'h48: rdata = {24'd0, sm1_pins_init};
         7'h49: rdata = {24'd0, sm1_pindirs_init};
         7'h4B: rdata = sm1_helper_ctrl;
@@ -260,6 +271,7 @@ always @(*) begin
         7'h54: rdata = sm2_shiftctrl;
         7'h55: rdata = sm2_pinctrl;
         7'h56: rdata = {27'd0, sm2_start_pc};
+        7'h57: rdata = rand_state[95:64];
         7'h58: rdata = {24'd0, sm2_pins_init};
         7'h59: rdata = {24'd0, sm2_pindirs_init};
         7'h61: rdata = (sm3_rx_empty || src_linked[3]) ? 32'd0 : sm3_rx_dout;
@@ -268,6 +280,7 @@ always @(*) begin
         7'h64: rdata = sm3_shiftctrl;
         7'h65: rdata = sm3_pinctrl;
         7'h66: rdata = {27'd0, sm3_start_pc};
+        7'h67: rdata = rand_state[127:96];
         7'h68: rdata = {24'd0, sm3_pins_init};
         7'h69: rdata = {24'd0, sm3_pindirs_init};
         default: rdata = 32'd0;

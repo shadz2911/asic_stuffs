@@ -12,6 +12,7 @@ module bit_stuffer (
 
     input wire data,
     input wire w_pulse,
+    input wire inhibit,  // stuffing off: no stuffed bits, and the run count starts again
 
     output wire out,
     output wire stuff
@@ -31,7 +32,7 @@ bit_counter u_counter (
     .BOTH       (BOTH),
     .data       (out),
     .w_pulse    (w_pulse),
-    .restart    (state == STUFF),
+    .restart    ((state == STUFF) || inhibit),
     .run_done   (run_done),
     .last_bit   (last_bit)
 );
