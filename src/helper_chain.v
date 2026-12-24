@@ -221,7 +221,20 @@ ack_driver u_ack (
     .ack       (ack)
 );
 
-wire rx_valid = stuff_en ? us_valid : rcv_sample;
+// USB: swallow SYNC, so the mailbox and CRC only see what follows
+wire usb_rx = nrzi_en && !single_ended;
+wire sync_seen;
+
+usb_sync_detect u_sync (
+    .clk       (clk),
+    .rst_n     (rst_n),
+    .clear     (rx_reset),
+    .sample    (rcv_sample && usb_rx),
+    .bit_in    (dec_bit),
+    .sync_seen (sync_seen)
+);
+
+wire rx_valid = (stuff_en ? us_valid : rcv_sample) && (sync_seen || !usb_rx);
 wire rx_out = stuff_en ? us_out : rx_line_bit;
 
 // Mailbox: one received bit waits here until the SM reads pin 8
@@ -272,6 +285,8 @@ crc_engine u_crc (
     .enable (crc_en),
     .crc    (crc)
 );
+
+
 
 // Pin 8: received bit, 9: bit ready or packet over, 10: packet over (EOP),
 // (single-ended: bus idle), 11: packet in progress, 12: stuffing error in this packet,

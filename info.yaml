@@ -38,6 +38,7 @@ project:
     - "ack_driver.v"
     - "line_receiver.v"
     - "crc_engine.v"
+    - "usb_sync_detector.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
