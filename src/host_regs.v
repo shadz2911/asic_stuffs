@@ -219,7 +219,7 @@ always @(posedge clk) begin
         link <= 12'd0;
     end else begin
         trigger_mask <= write_req && (addr == 7'h25) ? wdata[7:0] : trigger_mask;
-        link <= write_req && (addr == 7'h27) ? wdata[11:0] : link;
+        link <= 12'd0;
         trigger_out <= |(rdata_irq & trigger_mask);
         timestamp <= write_req && (addr == 7'h26) ? 32'd0 : timestamp + 32'd1;
     end
