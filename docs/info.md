@@ -9,7 +9,7 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-This chip runs communication protocols as small programs rather than fixed logic. It has four programmable state machines based on the RP2040's PIO, each with 4-word TX and RX FIFOs and a clock divider. SM0 and SM1 each have a 32-word instruction memory; SM2 and SM3 share one, as all four do on the RP2040.
+This chip runs communication protocols as small programs rather than fixed logic. It has four programmable state machines based on the RP2040's PIO, each with TX and RX FIFOs (4 words for SM0 and SM1, 2 for SM2 and SM3) and a clock divider. SM0 and SM1 each have a 32-word instruction memory; SM2 and SM3 share one, as all four do on the RP2040.
 
 State machines 0 and 1 also have protocol helpers, which a program reaches through virtual pins 8 to 13. They include a bit stuffer and unstuffer, an NRZI encoder and decoder, a differential line driver and receiver with end-of-packet handling, and a CRC engine of configurable width. With these, a program can run USB-style links that would be too fast or too long for 32 instructions.
 

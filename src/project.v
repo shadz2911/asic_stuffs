@@ -35,10 +35,10 @@ module tt_um_shadz2911_pio #(
   wire [2:0]  sm1_tx_level, sm1_rx_level;
   wire        sm2_tx_pop, sm2_tx_empty, sm2_tx_full, sm2_rx_push, sm2_rx_empty, sm2_rx_full;
   wire [31:0] sm2_tx_dout, sm2_rx_din, sm2_rx_dout;
-  wire [2:0]  sm2_tx_level, sm2_rx_level;
+  wire [1:0]  sm2_tx_level, sm2_rx_level;   // SM2/SM3 FIFOs are 2 deep (area)
   wire        sm3_tx_pop, sm3_tx_empty, sm3_tx_full, sm3_rx_push, sm3_rx_empty, sm3_rx_full;
   wire [31:0] sm3_tx_dout, sm3_rx_din, sm3_rx_dout;
-  wire [2:0]  sm3_tx_level, sm3_rx_level;
+  wire [1:0]  sm3_tx_level, sm3_rx_level;
 
   // ---- Pins ----
   wire [7:0] pins_in;  // uio_in after the synchroniser; PIO pin N = uio[N]
@@ -402,7 +402,8 @@ module tt_um_shadz2911_pio #(
       .rdata({sm3_instr_data, sm2_instr_data})
   );
 
-  fifo #(.WIDTH(32), .DEPTH(4)) u_sm2_tx_fifo (
+  // 2 deep, not 4 like SM0/SM1 (and the RP2040): saves ~2.6k GE over the four FIFOs
+  fifo #(.WIDTH(32), .DEPTH(2)) u_sm2_tx_fifo (
       .clk(clk), .rst_n(rst_n),
       .push (link_tx_push[2]),
       .din  (link_tx_din[95:64]),
@@ -413,7 +414,7 @@ module tt_um_shadz2911_pio #(
       .level(sm2_tx_level)
   );
 
-  fifo #(.WIDTH(32), .DEPTH(4)) u_sm2_rx_fifo (
+  fifo #(.WIDTH(32), .DEPTH(2)) u_sm2_rx_fifo (
       .clk(clk), .rst_n(rst_n),
       .push (sm2_rx_push),
       .din  (sm2_rx_din),
@@ -449,11 +450,11 @@ module tt_um_shadz2911_pio #(
       .tx_pop        (sm2_tx_pop),
       .tx_dout       (sm2_tx_dout),
       .tx_empty      (sm2_tx_empty),
-      .tx_fifo_level (sm2_tx_level),
+      .tx_fifo_level ({1'b0, sm2_tx_level}),
       .rx_push       (sm2_rx_push),
       .rx_din        (sm2_rx_din),
       .rx_full       (sm2_rx_full),
-      .rx_fifo_level (sm2_rx_level),
+      .rx_fifo_level ({1'b0, sm2_rx_level}),
       .tx_stall      (sm2_tx_stall),
       .rx_stall      (sm2_rx_stall),
       .timestamp     (timestamp),
@@ -471,7 +472,7 @@ module tt_um_shadz2911_pio #(
   /* verilator lint_on PINCONNECTEMPTY */
 
   // ---------------- SM3: plain, no helpers (memory shared with SM2, above) ----------------
-  fifo #(.WIDTH(32), .DEPTH(4)) u_sm3_tx_fifo (
+  fifo #(.WIDTH(32), .DEPTH(2)) u_sm3_tx_fifo (
       .clk(clk), .rst_n(rst_n),
       .push (link_tx_push[3]),
       .din  (link_tx_din[127:96]),
@@ -482,7 +483,7 @@ module tt_um_shadz2911_pio #(
       .level(sm3_tx_level)
   );
 
-  fifo #(.WIDTH(32), .DEPTH(4)) u_sm3_rx_fifo (
+  fifo #(.WIDTH(32), .DEPTH(2)) u_sm3_rx_fifo (
       .clk(clk), .rst_n(rst_n),
       .push (sm3_rx_push),
       .din  (sm3_rx_din),
@@ -518,11 +519,11 @@ module tt_um_shadz2911_pio #(
       .tx_pop        (sm3_tx_pop),
       .tx_dout       (sm3_tx_dout),
       .tx_empty      (sm3_tx_empty),
-      .tx_fifo_level (sm3_tx_level),
+      .tx_fifo_level ({1'b0, sm3_tx_level}),
       .rx_push       (sm3_rx_push),
       .rx_din        (sm3_rx_din),
       .rx_full       (sm3_rx_full),
-      .rx_fifo_level (sm3_rx_level),
+      .rx_fifo_level ({1'b0, sm3_rx_level}),
       .tx_stall      (sm3_tx_stall),
       .rx_stall      (sm3_rx_stall),
       .timestamp     (timestamp),

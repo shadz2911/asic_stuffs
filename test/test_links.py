@@ -24,7 +24,7 @@ ADDR_LINK = 0x27
 EXECCTRL = 3
 MOV_ISR_NOT_OSR = 0xA0CF
 MASK = 0xFFFF_FFFF
-FIFO_DEPTH = 4
+FIFO_DEPTH = {0: 4, 1: 4, 2: 2, 3: 2}  # per SM; SM2/SM3 are 2 deep (project.v)
 
 ECHO = [PULL, MOV_ISR_OSR, PUSH, 0]
 INVERT = [PULL, MOV_ISR_NOT_OSR, PUSH, 0]
@@ -112,7 +112,7 @@ async def test_a_full_destination_holds_words_back_without_loss(dut, src):
     await host.write(ADDR_LINK, bit)
     await host.write(ADDR_CTRL, 1 << src)  # the destination isn't running, so its TX FIFO fills
     # source TX FIFO, source ISR waiting to push, source RX FIFO, destination TX FIFO
-    capacity = 3 * FIFO_DEPTH + 1
+    capacity = 2 * FIFO_DEPTH[src] + 1 + FIFO_DEPTH[dst]
     words = list(range(1, capacity + 1))
     for word in words:
         await host.write(regs(src) + TXF, word)
@@ -129,7 +129,7 @@ async def test_a_full_destination_holds_words_back_without_loss(dut, src):
 async def test_host_cannot_read_a_linked_rx_fifo(dut, src):
     dst, bit = PAIRS[src]
     host = await start(dut, {src: ECHO})
-    for _ in range(FIFO_DEPTH):
+    for _ in range(FIFO_DEPTH[dst]):
         await host.write(regs(dst) + TXF, 0)  # the destination isn't running: its TX FIFO stays full
     await host.write(ADDR_CTRL, 1 << src)
     await host.write(regs(src) + TXF, 0xAAAA_5555)
@@ -184,11 +184,14 @@ async def test_unlinking_while_running_neither_loses_nor_repeats(dut, src):
     host = await start(dut, {src: ECHO, dst: INVERT})
     await host.write(ADDR_LINK, bit)
     await host.write(ADDR_CTRL, (1 << src) | (1 << dst))
-    words = list(range(1, 17))
-    for word in words[:8]:
+    # Nothing is drained until the end, so each half must fit where it ends up: the first
+    # in the destination (TX FIFO, ISR, RX FIFO), the second in the source's TX FIFO.
+    first = 2 * FIFO_DEPTH[dst] + 1
+    words = list(range(1, first + FIFO_DEPTH[src] + 1))
+    for word in words[:first]:
         await host.write(regs(src) + TXF, word)
     await host.write(ADDR_LINK, 0)
-    for word in words[8:]:
+    for word in words[first:]:
         await host.write(regs(src) + TXF, word)
     await ClockCycles(dut.clk, 100)
     linked = [~w & MASK for w in await drain_all(host, dst)]

@@ -141,6 +141,7 @@ BUGS = [
     ("shared memory ignores SM3's select bit", "host_regs.v", "(all_mems || mem_sel[2] || mem_sel[3]);", "(all_mems || mem_sel[2]);", "four_sms"),
     ("a write with no select misses the shared memory", "host_regs.v", "(all_mems || mem_sel[2] || mem_sel[3]);", "(mem_sel[2] || mem_sel[3]);", "four_sms"),
     ("SM3 fetches at SM2's pc", "project.v", ".raddr({sm3_instr_addr, sm2_instr_addr}),", ".raddr({sm2_instr_addr, sm2_instr_addr}),", "four_sms"),
+    ("SM3 TX FIFO 4 deep", "project.v", "fifo #(.WIDTH(32), .DEPTH(2)) u_sm3_tx_fifo", "fifo #(.WIDTH(32), .DEPTH(4)) u_sm3_tx_fifo", "four_sms"),
     ("shared memory has one read port", "instr_mem.v", "assign rdata[16*r +: 16] = mem[raddr[5*r +: 5]];", "assign rdata[16*r +: 16] = mem[raddr[4:0]];", "four_sms"),
     ("SM3 enabled by SM2's bit", "project.v", ".enable    (sm_enable[3])", ".enable    (sm_enable[2])", "four_sms"),
     ("CTRL keeps only 2 enable bits", "host_regs.v", "? wdata[3:0] : sm_enable;", "? {2'b00, wdata[1:0]} : sm_enable;", "four_sms"),

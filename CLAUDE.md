@@ -53,7 +53,7 @@ GDS hardening runs in the `gds` GitHub Action (`TinyTapeout/tt-gds-action@ihp-cm
 `src/project.v` (`tt_um_shadz2911_pio`) is structural only: it has Tiny Tapeout's fixed port list and wires the blocks together. It contains:
 
 - four `pio_sm` instances. SM0 and SM1 each have a `helper_chain` inside; SM2 and SM3 are built with `HAS_HELPERS = 0`, so they have no helpers and no `HELPERCTRL`/CRC registers
-- one TX and one RX `fifo` per SM, 4 words deep
+- one TX and one RX `fifo` per SM: 4 words deep for SM0 and SM1, 2 for SM2 and SM3 (area; `level` is then 2 bits and zero-extended into `pio_sm`)
 - `fifo_link`, between the host and the FIFOs (see `LINK`)
 - three 32-word `instr_mem`s: one each for SM0 and SM1, and one that SM2 and SM3 share through two read ports (the RP2040 shares one between all four). Sharing saved ~4k GE and 512 flops after GDS runs timed out in routing. SM2's and SM3's programs must fit in 32 words together; the tests put SM3's at 16 (`test_four_sms.load_for`)
 - the shared `irq_flags`

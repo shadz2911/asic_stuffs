@@ -159,8 +159,8 @@ async def test_fstat_has_four_bits_per_field(dut):
         await load_for(host, sm, push_forever(sm))
     await host.write(ADDR_CTRL, 1 << 2)
     await ClockCycles(dut.clk, 50)
-    for _ in range(4):
-        await host.write(regs(3) + TXF, 0x1234)  # SM3 is disabled, so nothing pulls
+    for _ in range(2):
+        await host.write(regs(3) + TXF, 0x1234)  # SM3 is disabled, so nothing pulls; 2 deep
     # RX full = SM2, RX empty = SM0/1/3, TX full = SM3, TX empty = SM0/1/2
     assert await host.read(ADDR_FSTAT) == (0b0111 << 24) | (0b1000 << 16) | (0b1011 << 8) | 0b0100
 
