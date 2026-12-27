@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Four state machines: SM2 and SM3 next to SM0 and SM1.
 
-Covers what changed when the chip went from two SMs to four: the per-SM memory
-select in INSTR data bits [19:16], the 4-bit CTRL, the RP2040 FSTAT layout, the
-SM2/SM3 register blocks at 0x50 and 0x60, IRQ relative numbering modulo 4
+Covers what changed when the chip went from two SMs to four: the memory select
+in INSTR data bits [19:16] and the memory SM2 and SM3 share, the 4-bit CTRL,
+the RP2040 FSTAT layout, the SM2/SM3 register blocks at 0x50 and 0x60, IRQ
+relative numbering modulo 4
 (RP2040 3.4.7), and pin priority when several SMs drive one pin.
 """
 
@@ -63,6 +64,23 @@ async def load(host, words, select=0, base=0):
         await host.write(ADDR_INSTR + base + offset, select | word)
 
 
+SM3_BASE = 16  # SM2 and SM3 share one memory, so SM3's programs go in its top half
+
+
+async def load_for(host, sm, words):
+    """Loads one SM's program (all JMPs, if any, target its own words).
+
+    SM3's goes at SM3_BASE with its JMP targets moved up (they are absolute) and
+    START_PC set there, so it doesn't overwrite SM2's. Load while disabled.
+    """
+    if sm == 3:
+        moved = [word + SM3_BASE if word >> 13 == 0 else word for word in words]  # opcode 000 = JMP
+        await load(host, moved, only(3), SM3_BASE)
+        await host.write(regs(3) + START_PC, SM3_BASE)
+    else:
+        await load(host, words, only(sm))
+
+
 async def start(dut):
     host = await reset_chip(dut, HALF_PERIOD)
     for sm in range(4):
@@ -85,10 +103,10 @@ async def run_once(dut, host):
 
 
 @cocotb.test()
-async def test_each_sm_runs_its_own_memory(dut):
+async def test_each_sm_runs_its_own_program(dut):
     host = await start(dut)
     for sm in range(4):
-        await load(host, push_once(4 + sm), only(sm))
+        await load_for(host, sm, push_once(4 + sm))
     assert await run_once(dut, host) == [4, 5, 6, 7]
 
 
@@ -96,22 +114,33 @@ async def test_each_sm_runs_its_own_memory(dut):
 async def test_memory_select_with_several_bits_and_with_none(dut):
     host = await start(dut)
     for sm in range(4):
-        await load(host, push_once(4 + sm), only(sm))
+        await load_for(host, sm, push_once(4 + sm))
     await load(host, [set_x(9)], only(0) | only(1))
     assert await run_once(dut, host) == [9, 9, 6, 7]
-    await load(host, [set_x(10)], only(2) | only(3))
-    assert await run_once(dut, host) == [9, 9, 10, 10]
-    await load(host, [set_x(11)], only(1) | only(3))
-    assert await run_once(dut, host) == [9, 11, 10, 11]
+    await load(host, [set_x(10)], only(3))  # the shared memory: SM2's word 0
+    assert await run_once(dut, host) == [9, 9, 10, 7]
+    await load(host, [set_x(11)], only(1) | only(2), SM3_BASE)  # SM1's word is past its program
+    assert await run_once(dut, host) == [9, 9, 10, 11]
     await load(host, [set_x(12)])  # no select bits: every memory
-    assert await run_once(dut, host) == [12, 12, 12, 12]
+    assert await run_once(dut, host) == [12, 12, 12, 11]
+    await load(host, [set_x(13)], base=SM3_BASE)
+    assert await run_once(dut, host) == [12, 12, 12, 13]
+
+
+@cocotb.test()
+async def test_sm2_and_sm3_can_run_the_same_words(dut):
+    """Both read ports can fetch the same address, as on the RP2040."""
+    host = await start(dut)
+    await load(host, push_once(8), only(2))
+    await host.write(regs(3) + START_PC, 0)
+    assert (await run_once(dut, host))[2:] == [8, 8]  # SM0/SM1 run whatever the SIM preload left
 
 
 @cocotb.test()
 async def test_ctrl_enables_each_sm_on_its_own(dut):
     host = await start(dut)
     for sm in range(4):
-        await load(host, push_once(4 + sm), only(sm))
+        await load_for(host, sm, push_once(4 + sm))
     for sm in range(4):
         await host.write(ADDR_CTRL, 1 << sm)
         assert await host.read(ADDR_CTRL) == 1 << sm
@@ -127,7 +156,7 @@ async def test_fstat_has_four_bits_per_field(dut):
     host = await start(dut)
     assert await host.read(ADDR_FSTAT) == 0x0F00_0F00  # every FIFO empty
     for sm in range(4):
-        await load(host, push_forever(sm), only(sm))
+        await load_for(host, sm, push_forever(sm))
     await host.write(ADDR_CTRL, 1 << 2)
     await ClockCycles(dut.clk, 50)
     for _ in range(4):
@@ -170,15 +199,16 @@ AUTOPUSH = 1 << 16  # SHIFTCTRL, push threshold 0 = 32
 async def test_each_sm_decodes_its_own_config_registers(dut):
     """Config registers are write-only, so each is checked by what it does.
 
-    SM s starts at its own START_PC (s + 1) and wraps there (EXECCTRL), where it
-    autopushes the timestamp (SHIFTCTRL) once every s + 2 clocks (CLKDIV). Every
-    address before START_PC jumps to itself, so starting at 0 would push nothing.
+    SM s starts at its own START_PC (s + 1, plus SM3_BASE for SM3) and wraps there
+    (EXECCTRL), where it autopushes the timestamp (SHIFTCTRL) once every s + 2
+    clocks (CLKDIV). Every word before START_PC jumps to itself, so starting at the
+    program's first word would push nothing.
     While disabled, pins 2s and 2s + 1 show its PINS_INIT and PINDIRS_INIT.
     """
     host = await start(dut)
     for sm in range(4):
-        pc = sm + 1
-        await load(host, list(range(pc)) + [IN_TIME], only(sm))
+        await load_for(host, sm, list(range(sm + 1)) + [IN_TIME])
+        pc = (SM3_BASE if sm == 3 else 0) + sm + 1
         await host.write(regs(sm) + START_PC, pc)
         await host.write(regs(sm) + EXECCTRL, (pc << 12) | (pc << 7))
         await host.write(regs(sm) + SHIFTCTRL, AUTOPUSH)
@@ -206,13 +236,13 @@ async def test_irq_rel_wraps_modulo_4(dut):
     host = await start(dut)
     cases = {2: (3, 1), 3: (1, 0)}  # sm: (index, flag it sets)
     for sm, (index, _) in cases.items():
-        await load(host, [irq_set_rel(index), 1], only(sm))
+        await load_for(host, sm, [irq_set_rel(index), 1])
     await host.write(ADDR_CTRL, 0b1100)
     await ClockCycles(dut.clk, 20)
     assert await host.read(ADDR_IRQ) == (1 << 1) | (1 << 0)
     await host.write(ADDR_CTRL, 0)
     await host.write(ADDR_IRQ, 0xFF)
-    await load(host, [irq_set_rel(6), 1], only(3))  # 6 + 3: low bits wrap to 1, bit 2 stays
+    await load_for(host, 3, [irq_set_rel(6), 1])  # 6 + 3: low bits wrap to 1, bit 2 stays
     await host.write(ADDR_CTRL, 0b1000)
     await ClockCycles(dut.clk, 20)
     assert await host.read(ADDR_IRQ) == 1 << 5
@@ -222,7 +252,7 @@ async def test_irq_rel_wraps_modulo_4(dut):
 async def test_highest_numbered_sm_wins_a_shared_pin(dut):
     host = await start(dut)
     for sm in range(4):
-        await load(host, [set_pindirs(1), set_pins(sm & 1), 2], only(sm))  # odd SMs drive 1
+        await load_for(host, sm, [set_pindirs(1), set_pins(sm & 1), 2])  # odd SMs drive 1
     for mask in (0b0001, 0b0011, 0b0101, 0b0110, 0b1001, 0b1100, 0b0111, 0b1111, 0b1110):
         await host.write(ADDR_CTRL, 0)
         await host.write(ADDR_CTRL, mask)

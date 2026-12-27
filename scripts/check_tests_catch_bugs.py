@@ -138,8 +138,10 @@ BUGS = [
     ("SM1's memory takes SM0's writes", "host_regs.v", "sm1_mem_we = mem_write && (all_mems || mem_sel[1]);", "sm1_mem_we = mem_write;", "node[.]test_node_does"),
     ("SM0's memory takes SM1's writes", "host_regs.v", "sm0_mem_we = mem_write && (all_mems || mem_sel[0]);", "sm0_mem_we = mem_write;", "node[.]test_node_rec"),
     # four state machines
-    ("SM2's memory takes SM3's writes", "host_regs.v", "(all_mems || mem_sel[2]);", "(all_mems || mem_sel[2] || mem_sel[3]);", "four_sms"),
-    ("a write with no select misses SM3", "host_regs.v", "(all_mems || mem_sel[3]);", "mem_sel[3];", "four_sms"),
+    ("shared memory ignores SM3's select bit", "host_regs.v", "(all_mems || mem_sel[2] || mem_sel[3]);", "(all_mems || mem_sel[2]);", "four_sms"),
+    ("a write with no select misses the shared memory", "host_regs.v", "(all_mems || mem_sel[2] || mem_sel[3]);", "(mem_sel[2] || mem_sel[3]);", "four_sms"),
+    ("SM3 fetches at SM2's pc", "project.v", ".raddr({sm3_instr_addr, sm2_instr_addr}),", ".raddr({sm2_instr_addr, sm2_instr_addr}),", "four_sms"),
+    ("shared memory has one read port", "instr_mem.v", "assign rdata[16*r +: 16] = mem[raddr[5*r +: 5]];", "assign rdata[16*r +: 16] = mem[raddr[4:0]];", "four_sms"),
     ("SM3 enabled by SM2's bit", "project.v", ".enable    (sm_enable[3])", ".enable    (sm_enable[2])", "four_sms"),
     ("CTRL keeps only 2 enable bits", "host_regs.v", "? wdata[3:0] : sm_enable;", "? {2'b00, wdata[1:0]} : sm_enable;", "four_sms"),
     ("FSTAT: SM2 and SM3 RX empty swapped", "host_regs.v", "4'd0, sm3_rx_empty, sm2_rx_empty,", "4'd0, sm2_rx_empty, sm3_rx_empty,", "four_sms"),

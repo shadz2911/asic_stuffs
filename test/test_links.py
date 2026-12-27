@@ -15,7 +15,7 @@ import random
 import cocotb
 from cocotb.triggers import ClockCycles
 
-from test_four_sms import EXECCTRL_NO_WRAP, MOV_ISR_OSR, PULL, PUSH, RXF, TXF, load, only, regs
+from test_four_sms import EXECCTRL_NO_WRAP, MOV_ISR_OSR, PULL, PUSH, RXF, TXF, load_for, regs
 from test_judge import ADDR_FDEBUG, RXSTALL, RXUNDER, TXOVER
 from test_uart_tx import ADDR_CTRL, reset_chip
 
@@ -34,11 +34,11 @@ PAIRS = {1: (2, 0b01), 3: (0, 0b10)}
 
 
 async def start(dut, programs):
-    """programs: {sm: words}. Each SM runs from address 0 of its own memory."""
+    """programs: {sm: words}. Each SM runs its own copy (SM3's at SM3_BASE: see load_for)."""
     host = await reset_chip(dut, HALF_PERIOD)
     for sm, words in programs.items():
         await host.write(regs(sm) + EXECCTRL, EXECCTRL_NO_WRAP)
-        await load(host, words, only(sm))
+        await load_for(host, sm, words)
     return host
 
 

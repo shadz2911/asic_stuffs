@@ -9,7 +9,7 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-This chip runs communication protocols as small programs rather than fixed logic. It has four programmable state machines based on the RP2040's PIO, each with its own 32-word instruction memory, 4-word TX and RX FIFOs and clock divider.
+This chip runs communication protocols as small programs rather than fixed logic. It has four programmable state machines based on the RP2040's PIO, each with 4-word TX and RX FIFOs and a clock divider. SM0 and SM1 each have a 32-word instruction memory; SM2 and SM3 share one, as all four do on the RP2040.
 
 State machines 0 and 1 also have protocol helpers, which a program reaches through virtual pins 8 to 13. They include a bit stuffer and unstuffer, an NRZI encoder and decoder, a differential line driver and receiver with end-of-packet handling, and a CRC engine of configurable width. With these, a program can run USB-style links that would be too fast or too long for 32 instructions.
 
@@ -34,7 +34,7 @@ Write frames are `[1 aaaaaaa][32 data bits]`. Read frames are `[0 aaaaaaa][8 dum
 
 | Address | Register | Access | Purpose |
 | --- | --- | --- | --- |
-| `0x00-0x1F` | `INSTR` | W | Instruction memory: instruction `[15:0]`, targets `[19:16]`, one bit per state machine (bit 16 = SM0); 0 writes all four |
+| `0x00-0x1F` | `INSTR` | W | Instruction memory: instruction `[15:0]`, targets `[19:16]`, one bit per state machine (bit 16 = SM0; bits 18 and 19 both pick the SM2/SM3 shared memory); 0 writes all of them |
 | `0x20` | `CTRL` | R/W | Bit N: SM N enable |
 | `0x21` | `FSTAT` | R | FIFO flags, one bit per state machine: TX empty `[27:24]`, TX full `[19:16]`, RX empty `[11:8]`, RX full `[3:0]` |
 | `0x22` | `IRQ` | R/W | The 8 PIO IRQ flags; writing 1s clears them |

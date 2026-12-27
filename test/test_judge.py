@@ -11,7 +11,7 @@
 import cocotb
 from cocotb.triggers import ClockCycles, FallingEdge
 
-from test_four_sms import EXECCTRL_NO_WRAP, MOV_ISR_X, PULL, PUSH, RXF, SHIFTCTRL, TXF, load, only, regs, set_x
+from test_four_sms import EXECCTRL_NO_WRAP, MOV_ISR_X, PULL, PUSH, RXF, SHIFTCTRL, TXF, load, load_for, only, regs, set_x
 from test_uart_tx import ADDR_CTRL, reset_chip
 
 HALF_PERIOD = 4
@@ -119,7 +119,7 @@ async def test_txstall_on_blocking_pull_and_autopull_only(dut):
     host = await start(dut)
     await load(host, [PULL_NOBLOCK, 1], only(0))  # empty FIFO: copies X, no stall
     await load(host, [PULL, 1], only(2))
-    await load(host, [out_x(32), 1], only(3))
+    await load_for(host, 3, [out_x(32), 1])
     await host.write(regs(3) + SHIFTCTRL, SHIFT_RIGHT | AUTOPULL)
     assert await host.read(ADDR_FDEBUG) == 0
     await host.write(ADDR_CTRL, 0b1101)
@@ -140,7 +140,7 @@ async def test_rxstall_on_full_fifo_and_dropped_push(dut):
     await load(host, [in_x(32), 0], only(1))  # autopush
     await host.write(regs(1) + SHIFTCTRL, SHIFT_RIGHT | AUTOPUSH)
     await load(host, [set_x(5), MOV_ISR_X, PUSH, 0], only(2))  # blocking push
-    await load(host, [PUSH_NOBLOCK, 0], only(3))  # drops data once full
+    await load_for(host, 3, [PUSH_NOBLOCK, 0])  # drops data once full
     await host.write(ADDR_CTRL, 0b1111)
     await ClockCycles(dut.clk, 50)
     assert await host.read(ADDR_FDEBUG) == 0b1110 << RXSTALL
@@ -171,7 +171,7 @@ async def trigger_settles_at(dut, level, cycles=5):
 async def test_trigger_follows_the_masked_flags(dut):
     host = await start(dut)
     await load(host, [irq_set(5), 1], only(2))
-    await load(host, [irq_set(3), 1], only(3))
+    await load_for(host, 3, [irq_set(3), 1])
     await host.write(ADDR_TRIGGER, 1 << 3)
     assert await host.read(ADDR_TRIGGER) == 1 << 3
     await host.write(ADDR_CTRL, 0b0100)

@@ -14,8 +14,7 @@ module host_regs (
     // Imem write port
     output wire sm0_mem_we,
     output wire sm1_mem_we,
-    output wire sm2_mem_we,
-    output wire sm3_mem_we,
+    output wire sm23_mem_we,   // SM2 and SM3 share one memory
     output wire [4:0] mem_waddr,
     output wire [15:0] mem_wdata,
 
@@ -142,13 +141,13 @@ assign write_req = req && we;
 assign read_req = req && !we;
 
 wire mem_write = write_req && (addr[6:5] == 2'b00);
-// wdata[19:16] picks the memories, one bit per SM; 0 writes all four
+// wdata[19:16] picks the memories, one bit per SM; 0 writes all of them.
+// Bits 18 and 19 both pick the memory SM2 and SM3 share.
 wire [3:0] mem_sel = wdata[19:16];
 wire all_mems = mem_sel == 4'd0;
 assign sm0_mem_we = mem_write && (all_mems || mem_sel[0]);
 assign sm1_mem_we = mem_write && (all_mems || mem_sel[1]);
-assign sm2_mem_we = mem_write && (all_mems || mem_sel[2]);
-assign sm3_mem_we = mem_write && (all_mems || mem_sel[3]);
+assign sm23_mem_we = mem_write && (all_mems || mem_sel[2] || mem_sel[3]);
 assign mem_waddr = addr[4:0];
 assign mem_wdata = wdata[15:0];
 

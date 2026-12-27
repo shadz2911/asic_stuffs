@@ -11,7 +11,7 @@ stalled IN doesn't step it.
 import cocotb
 from cocotb.triggers import ClockCycles
 
-from test_four_sms import EXECCTRL_NO_WRAP, PUSH, RXF, SHIFTCTRL, load, only, regs
+from test_four_sms import EXECCTRL_NO_WRAP, PUSH, RXF, SHIFTCTRL, load_for, regs
 from test_judge import AUTOPUSH, SHIFT_RIGHT, nop
 from test_links import drain
 from test_uart_tx import ADDR_CTRL, reset_chip
@@ -45,7 +45,7 @@ async def start(dut, programs):
     host = await reset_chip(dut, HALF_PERIOD)
     for sm, words in programs.items():
         await host.write(regs(sm) + EXECCTRL, EXECCTRL_NO_WRAP)
-        await load(host, words, only(sm))
+        await load_for(host, sm, words)
     return host
 
 

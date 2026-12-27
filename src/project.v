@@ -78,7 +78,7 @@ module tt_um_shadz2911_pio #(
   wire        host_miso;
 
   // ---- Host interface: host_regs -> rest of the chip ----
-  wire        sm0_mem_we, sm1_mem_we, sm2_mem_we, sm3_mem_we;
+  wire        sm0_mem_we, sm1_mem_we, sm23_mem_we;
   wire [4:0]  mem_waddr;
   wire [15:0] mem_wdata;
   wire        host_sm0_tx_push;
@@ -148,8 +148,7 @@ module tt_um_shadz2911_pio #(
       .rand_state ({sm3_rand_state, sm2_rand_state, sm1_rand_state, sm0_rand_state}),
       .sm0_mem_we (sm0_mem_we),
       .sm1_mem_we (sm1_mem_we),
-      .sm2_mem_we (sm2_mem_we),
-      .sm3_mem_we (sm3_mem_we),
+      .sm23_mem_we(sm23_mem_we),
       .mem_waddr  (mem_waddr),
       .mem_wdata  (mem_wdata),
       .sm0_tx_push(host_sm0_tx_push),
@@ -388,15 +387,19 @@ module tt_um_shadz2911_pio #(
 
 
   // ---------------- SM2: plain, no helpers ----------------
+  // SM2 and SM3 share one memory with a read port each, like the RP2040 (3.2). Their
+  // programs must fit in 32 words together; JMP targets are absolute, so either can
+  // jump into the other's code.
   instr_mem #(
-      .INIT_FILE(PROGRAM_HEX)
-  ) u_sm2_instr_mem (
+      .INIT_FILE (PROGRAM_HEX),
+      .READ_PORTS(2)
+  ) u_sm23_instr_mem (
       .clk  (clk),
-      .we   (sm2_mem_we),
+      .we   (sm23_mem_we),
       .waddr(mem_waddr),
       .wdata(mem_wdata),
-      .raddr(sm2_instr_addr),
-      .rdata(sm2_instr_data)
+      .raddr({sm3_instr_addr, sm2_instr_addr}),
+      .rdata({sm3_instr_data, sm2_instr_data})
   );
 
   fifo #(.WIDTH(32), .DEPTH(4)) u_sm2_tx_fifo (
@@ -467,18 +470,7 @@ module tt_um_shadz2911_pio #(
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
-  // ---------------- SM3: plain, no helpers ----------------
-  instr_mem #(
-      .INIT_FILE(PROGRAM_HEX)
-  ) u_sm3_instr_mem (
-      .clk  (clk),
-      .we   (sm3_mem_we),
-      .waddr(mem_waddr),
-      .wdata(mem_wdata),
-      .raddr(sm3_instr_addr),
-      .rdata(sm3_instr_data)
-  );
-
+  // ---------------- SM3: plain, no helpers (memory shared with SM2, above) ----------------
   fifo #(.WIDTH(32), .DEPTH(4)) u_sm3_tx_fifo (
       .clk(clk), .rst_n(rst_n),
       .push (link_tx_push[3]),

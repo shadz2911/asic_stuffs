@@ -55,7 +55,7 @@ GDS hardening runs in the `gds` GitHub Action (`TinyTapeout/tt-gds-action@ihp-cm
 - four `pio_sm` instances. SM0 and SM1 each have a `helper_chain` inside; SM2 and SM3 are built with `HAS_HELPERS = 0`, so they have no helpers and no `HELPERCTRL`/CRC registers
 - one TX and one RX `fifo` per SM, 4 words deep
 - `fifo_link`, between the host and the FIFOs (see `LINK`)
-- one 32-word `instr_mem` per SM (the RP2040 shares one)
+- three 32-word `instr_mem`s: one each for SM0 and SM1, and one that SM2 and SM3 share through two read ports (the RP2040 shares one between all four). Sharing saved ~4k GE and 512 flops after GDS runs timed out in routing. SM2's and SM3's programs must fit in 32 words together; the tests put SM3's at 16 (`test_four_sms.load_for`)
 - the shared `irq_flags`
 - `pin_mux`
 - the host interface (`host_spi` + `host_regs`)
@@ -89,7 +89,7 @@ The MCU controls everything over SPI mode 0, MSB first. `src/host_regs.v` is the
 - **Frames:** a write is `[1 aaaaaaa][32 data bits]`; a read is `[0 aaaaaaa][8 dummy bits][32 data bits on MISO]`. Holding CS_n low continues as a burst to the same address, and CS_n going high discards a partial frame.
 - **Reads:** `req` means "the word has been sent", so it only triggers the pop on `RXF`. It fires on the last data bit, and `miso_shift` reloads one cycle later for a burst. Popping any earlier makes a single read lose the next word.
 - **Registers:**
-  - `INSTR` `0x00-0x1F`: data bits `[19:16]` pick the memories, one bit per SM (bit 16 = SM0); 0 writes all four
+  - `INSTR` `0x00-0x1F`: data bits `[19:16]` pick the memories, one bit per SM (bit 16 = SM0); bits 18 and 19 both pick the shared SM2/SM3 memory; 0 writes all of them
   - `CTRL` `0x20`: per-SM enable, bits `[3:0]`
   - `FSTAT` `0x21`
   - `IRQ` `0x22`: read the 8 flags; writing 1s clears them
