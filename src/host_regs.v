@@ -241,48 +241,16 @@ always @(*) begin
         7'h25: rdata = {24'd0, trigger_mask};
         7'h26: rdata = timestamp;
         7'h27: rdata = {30'd0, link};
+        // Config registers are write-only (they read 0): their read mux was
+        // about 4% of the chip. RXF and RANDSEED are state, so they stay readable.
         7'h31: rdata = (sm0_rx_empty || src_linked[0]) ? 32'd0 : sm0_rx_dout;
-        7'h32: rdata = sm0_clkdiv;
-        7'h33: rdata = sm0_execctrl;
-        7'h34: rdata = sm0_shiftctrl;
-        7'h35: rdata = sm0_pinctrl;
-        7'h36: rdata = {27'd0, sm0_start_pc};
         7'h37: rdata = rand_state[31:0];
-        7'h38: rdata = {24'd0, sm0_pins_init};
-        7'h39: rdata = {24'd0, sm0_pindirs_init};
-        7'h3B: rdata = sm0_helper_ctrl;
-        7'h3C: rdata = {26'd0, sm0_crc_width};
-        7'h3D: rdata = sm0_crc_poly;
         7'h41: rdata = (sm1_rx_empty || src_linked[1]) ? 32'd0 : sm1_rx_dout;
-        7'h42: rdata = sm1_clkdiv;
-        7'h43: rdata = sm1_execctrl;
-        7'h44: rdata = sm1_shiftctrl;
-        7'h45: rdata = sm1_pinctrl;
-        7'h46: rdata = {27'd0, sm1_start_pc};
         7'h47: rdata = rand_state[63:32];
-        7'h48: rdata = {24'd0, sm1_pins_init};
-        7'h49: rdata = {24'd0, sm1_pindirs_init};
-        7'h4B: rdata = sm1_helper_ctrl;
-        7'h4C: rdata = {26'd0, sm1_crc_width};
-        7'h4D: rdata = sm1_crc_poly;
         7'h51: rdata = (sm2_rx_empty || src_linked[2]) ? 32'd0 : sm2_rx_dout;
-        7'h52: rdata = sm2_clkdiv;
-        7'h53: rdata = sm2_execctrl;
-        7'h54: rdata = sm2_shiftctrl;
-        7'h55: rdata = sm2_pinctrl;
-        7'h56: rdata = {27'd0, sm2_start_pc};
         7'h57: rdata = rand_state[95:64];
-        7'h58: rdata = {24'd0, sm2_pins_init};
-        7'h59: rdata = {24'd0, sm2_pindirs_init};
         7'h61: rdata = (sm3_rx_empty || src_linked[3]) ? 32'd0 : sm3_rx_dout;
-        7'h62: rdata = sm3_clkdiv;
-        7'h63: rdata = sm3_execctrl;
-        7'h64: rdata = sm3_shiftctrl;
-        7'h65: rdata = sm3_pinctrl;
-        7'h66: rdata = {27'd0, sm3_start_pc};
         7'h67: rdata = rand_state[127:96];
-        7'h68: rdata = {24'd0, sm3_pins_init};
-        7'h69: rdata = {24'd0, sm3_pindirs_init};
         default: rdata = 32'd0;
     endcase
 end

@@ -150,6 +150,18 @@ module pio_sm #(
   wire [4:0]  set_base        = pinctrl[9:5];
   wire [4:0]  out_base        = pinctrl[4:0];
 
+  // Pins as IN, MOV and WAIT see them: bit b = pin in_base + b, wrapping at 32
+  wire [63:0] pins_rot  = {all_pins, all_pins} >> in_base;
+  wire [31:0] pins_view = pins_rot[31:0];
+
+  function [31:0] rev32;  // bit reverse: just wiring
+    input [31:0] v;
+    integer i;
+    begin
+      for (i = 0; i < 32; i = i + 1) rev32[i] = v[31 - i];
+    end
+  endfunction
+
   // ------------------------------------------------------------------
   // Fetch / sequencing / pin state (driven by the EXECUTION RULE block below)
   // ------------------------------------------------------------------
@@ -247,16 +259,14 @@ module pio_sm #(
   // WAIT instruction handling
 
   reg to_wait;
-  reg [4:0] wait_sum;  // 5 bits: wraps at 32 like the RP2040
   reg we_irq_wait;
   always @(*) begin
     we_irq_wait = 1'b0;
     to_wait = 1'b0;
-    wait_sum = in_base + instr_data[4:0];
     case (instr_data[6:5])
       // pins 8-13 are the helper pins; 14+ read as 0
-      2'b00: to_wait = all_pins[instr_data[4:0]] != instr_data[7];
-      2'b01: to_wait = all_pins[wait_sum]        != instr_data[7];
+      2'b00: to_wait = all_pins[instr_data[4:0]]  != instr_data[7];
+      2'b01: to_wait = pins_view[instr_data[4:0]] != instr_data[7];  // pin in_base + index
       2'b10: to_wait = rdata_irq != instr_data[7];
       default: ;
     endcase
@@ -298,6 +308,9 @@ module pio_sm #(
   wire [4:0] jmp_target;
   assign jmp_target = instr_data[4:0];
 
+  // JMP X-- and Y-- share one decrementer
+  wire [31:0] xy_dec = ((instr_data[7:5] == 3'b010) ? x : y) - 32'd1;
+
   // Only a JMP (opcode 000) can be taken: other opcodes use bits [7:5] for other things
   wire is_jmp = (instr_data[15:13] == 3'b000);
 
@@ -317,27 +330,6 @@ module pio_sm #(
     end
   end
   
-  // OUT istruction handling
-
-  // bit count 0 means 32
-  wire [31:0] osr_data =
-      (instr_data[4:0] == 5'd0) ? osr_now :
-      out_shift_right ? (osr_now & ~(32'hFFFFFFFF << instr_data[4:0]))
-                      : (osr_now >> (6'd32 - {1'b0, instr_data[4:0]}));
-
-  // IN pins data handling (for MOV)
-
-  reg [31:0] pins_view;
-  reg [4:0]  view_pin;
-  integer    vb;
-  always @(*) begin
-    pins_view = 32'd0;
-    for (vb = 0; vb < 32; vb = vb + 1) begin
-      view_pin = in_base + vb[4:0];
-      pins_view[vb] = all_pins[view_pin];
-    end
-  end
-
   // MOV instruction handling
 
   wire is_mov = (instr_data[15:13] == 3'b101);
@@ -365,20 +357,11 @@ module pio_sm #(
   
   // IN instruction handling
 
-  reg [31:0] isr_data, in_src, in_data;
-  reg [4:0]  in_pin;   // pin feeding bit b of the PINS source; wraps at 32
+  reg [31:0] in_src;
   reg [5:0] isr_shift_count_data;
-  integer    b;
   always @(*) begin
-    in_src = 32'd0;
-    in_pin = 5'd0;
     case (instr_data[7:5])
-      // bit b = pin in_base + b
-      3'b000:
-        for (b = 0; b < 32; b = b + 1) begin
-          in_pin    = in_base + b[4:0];
-          in_src[b] = all_pins[in_pin];
-        end
+      3'b000: in_src = pins_view;
       3'b001: in_src = x;
       3'b010: in_src = y;
       3'b011: in_src = 32'd0;
@@ -387,15 +370,29 @@ module pio_sm #(
       3'b110: in_src = isr;
       3'b111: in_src = osr;
     endcase
-    // bit count 0 means 32: the whole source replaces the ISR
-    in_data = (instr_data[4:0] == 5'd0) ? in_src : in_src & ~(32'hFFFFFFFF << instr_data[4:0]);
-    isr_data = (instr_data[4:0] == 5'd0) ? in_data :
-      in_shift_right ? (isr >> instr_data[4:0]) | (in_data << (32-instr_data[4:0]))
-      : (isr << instr_data[4:0]) | (in_data);
     isr_shift_count_data = (instr_data[4:0] == 5'd0) ||
                                  (isr_shift_count + {1'b0, instr_data[4:0]} > 6'd32) ? 6'd32 :
                                  isr_shift_count + {1'b0, instr_data[4:0]};
   end
+
+  // One shifter for IN and OUT (only one runs at a time): {hi, lo} >> n, n = 1..32.
+  // A left shift is the bit reverse of a right shift of the reversed value.
+  //   IN right:  {source, isr} >> n, low half      = isr >> n, source bits on top
+  //   IN left:   {0, rev(isr)} >> n, low reversed  = isr << n; the source goes in below
+  //   OUT right: {osr, 0} >> n, high half          = osr >> n; data = osr's low n bits
+  //   OUT left:  {rev(osr), 0} >> n, both reversed = osr << n, data = osr >> (32 - n)
+  wire [5:0]  sh_n     = (instr_data[4:0] == 5'd0) ? 6'd32 : {1'b0, instr_data[4:0]};
+  wire [31:0] low_mask = (instr_data[4:0] == 5'd0) ? 32'hFFFFFFFF : ~(32'hFFFFFFFF << instr_data[4:0]);
+  wire        is_in    = (instr_data[15:13] == 3'b010);
+  wire [31:0] sh_hi    = is_in ? (in_shift_right ? in_src : 32'd0)
+                               : (out_shift_right ? osr_now : rev32(osr_now));
+  wire [31:0] sh_lo    = !is_in ? 32'd0 : in_shift_right ? isr : rev32(isr);
+  wire [63:0] sh       = {sh_hi, sh_lo} >> sh_n;
+
+  wire [31:0] in_data  = in_src & low_mask;
+  wire [31:0] isr_data = in_shift_right ? sh[31:0] : (rev32(sh[31:0]) | in_data);
+  wire [31:0] osr_next = out_shift_right ? sh[63:32] : rev32(sh[63:32]);
+  wire [31:0] osr_data = out_shift_right ? (osr_now & low_mask) : rev32(sh[31:0]);
 
   wire to_auto = (isr_shift_count_data >= ((push_thresh == 5'd0) ? 6'd32 : {1'b0, push_thresh})) && autopush;
   assign rx_push = clkdiv_tick && (delay_cnt == 0) && !rx_full &&
@@ -412,20 +409,29 @@ module pio_sm #(
                        (pc == wrap_top)   ? wrap_bottom :
                                             pc + 5'd1;
 
-  integer p;  // pin loop index for side-set / SET (unrolled at synthesis, not a register)
+  integer p;  // pin loop index (unrolled at synthesis, not a register)
 
-  // Side-set numbers widened to 32 bits so they mix cleanly with the integer p
-  wire [31:0] ss_base  = {27'd0, sideset_base};                        // first side-set pin
-  wire [31:0] ss_npins = {29'd0, sideset_count} - {31'd0, side_en};    // pins driven (opt bit excluded)
-  wire [31:0] ss_lsb   = 32'd13 - {29'd0, sideset_count};              // instr_data bit of value bit 0
+  // Pin windows: an instruction writes `count` pins from `base` up, value bit 0
+  // first. Data and mask are each shifted up by the base once; a pin is written
+  // where its mask bit is set. Bits 0-7 are the real pins, 8-12 the helper pins.
+  // SET: value bit 0 is instr_data[0]
+  wire [6:0]  set_therm = ~(7'h7F << set_count);  // bit i set for i < count
+  wire [12:0] set_wdata = {6'd0, instr_data[6:0]} << set_base;
+  wire [12:0] set_wmask = {6'd0, set_therm} << set_base;
 
-  // SET pin numbers, widened the same way (value bit 0 is instr_data[0])
-  wire [31:0] set_base32  = {27'd0, set_base};                         // first SET pin
-  wire [31:0] set_count32 = {29'd0, set_count};                        // pins written (max 5)
+  // OUT and MOV
+  wire [31:0] out_src   = is_mov ? mov_val : osr_data;
+  wire [12:0] out_therm = (out_count >= 6'd13) ? 13'h1FFF : ~(13'h1FFF << out_count);
+  wire [12:0] out_wdata = out_src[12:0] << out_base;
+  wire [12:0] out_wmask = out_therm << out_base;
 
-  // OUT pin numbers, widened the same way
-  wire [31:0] out_base32  = {27'd0, out_base};                         // first OUT pin
-  wire [31:0] out_count32 = {26'd0, out_count};                        // pins written (0..32)
+  // Side-set: value bit i is instr_data[13 - sideset_count + i]; the opt bit isn't a pin
+  wire [3:0]  ss_lsb    = 4'd13 - {1'b0, sideset_count};
+  wire [15:0] ss_vals   = instr_data >> ss_lsb;
+  wire [2:0]  ss_npins  = sideset_count - {2'd0, side_en};
+  wire [7:0]  ss_therm  = ~(8'hFF << ss_npins);
+  wire [7:0]  ss_wdata  = ss_vals[7:0] << sideset_base;
+  wire [7:0]  ss_wmask  = ss_therm << sideset_base;
 
   // ------------------------------------------------------------------
   // Protocol helper chain, reached through helper pins 8-13
@@ -441,21 +447,9 @@ module pio_sm #(
   wire is_mov_pins = is_mov && (instr_data[7:5] == 3'b000);
 
   // Which of helper pins 8-12 this instruction writes, and the value for each
-  reg [4:0] hw_mask, hw_val;
-  integer hq;
-  always @(*) begin
-    hw_mask = 5'd0;
-    hw_val = 5'd0;
-    for (hq = 0; hq < 5; hq = hq + 1) begin
-      if (is_set_pins && (hq + 8 >= set_base32) && (hq + 8 - set_base32 < set_count32)) begin
-        hw_mask[hq] = 1'b1;
-        hw_val[hq] = instr_data[hq + 8 - set_base32];
-      end else if ((is_out_pins || is_mov_pins) && (hq + 8 >= out_base32) && (hq + 8 - out_base32 < out_count32)) begin
-        hw_mask[hq] = 1'b1;
-        hw_val[hq] = is_out_pins ? osr_data[hq + 8 - out_base32] : mov_val[hq + 8 - out_base32];
-      end
-    end
-  end
+  wire [4:0] hw_mask = is_set_pins ? set_wmask[12:8] :
+                       (is_out_pins || is_mov_pins) ? out_wmask[12:8] : 5'd0;
+  wire [4:0] hw_val  = hw_mask & (is_set_pins ? set_wdata[12:8] : out_wdata[12:8]);
 
   wire issue = clkdiv_tick && (delay_cnt == 5'd0);
 
@@ -605,26 +599,24 @@ module pio_sm #(
             if (instr_data[15:13] == 3'b111) begin
                 case (instr_data[7:5])
                     // PINS: data bit i -> pin set_base + i, for set_count pins.
-                    // Same pattern as side-set: walk all 8 pins, write those in the window.
+                    // Per pin, so a side-set below still wins only on its own pins.
                     3'b000:
                         for (p = 0; p < 8; p = p + 1)
-                            if (p >= set_base32 && p - set_base32 < set_count32)
-                                pin_out_reg[p] <= instr_data[p - set_base32];
+                            if (set_wmask[p]) pin_out_reg[p] <= set_wdata[p];
                     3'b001: x <= {{27{1'b0}}, instr_data[4:0]};
                     3'b010: y <= {{27{1'b0}}, instr_data[4:0]};
                     // PINDIRS: same, into the direction register (1 = output)
                     3'b100:
                         for (p = 0; p < 8; p = p + 1)
-                            if (p >= set_base32 && p - set_base32 < set_count32)
-                                pin_oe_reg[p] <= instr_data[p - set_base32];
+                            if (set_wmask[p]) pin_oe_reg[p] <= set_wdata[p];
                     default: ;  // 011, 101, 110, 111 are reserved: no effect
                 endcase
             end
 
             // JMP INSTRUCTION DECODING
             if (instr_data[15:13] == 3'b000) begin
-              if (instr_data[7:5] == 3'b010) x <= x -1;
-              if (instr_data[7:5] == 3'b100) y <= y -1;
+              if (instr_data[7:5] == 3'b010) x <= xy_dec;
+              if (instr_data[7:5] == 3'b100) y <= xy_dec;
             end
 
             // PULL INSTRUCTION DECODING
@@ -649,20 +641,16 @@ module pio_sm #(
               osr_shift_count <= (instr_data[4:0] == 5'd0) ||
                                  (cnt_now + {1'b0, instr_data[4:0]} > 6'd32) ? 6'd32 :
                                  cnt_now + {1'b0, instr_data[4:0]};
-              osr <= instr_data[4:0] == 5'd0 ? 32'd0 :
-                out_shift_right ? (osr_now >> instr_data[4:0])
-                : (osr_now << instr_data[4:0]);
+              osr <= osr_next;
               case (instr_data[7:5])
                 3'b000:
                   for (p = 0; p < 8; p = p + 1)
-                    if (p >= out_base32 && p - out_base32 < out_count32)
-                      pin_out_reg[p] <= osr_data[p - out_base32];
+                    if (out_wmask[p]) pin_out_reg[p] <= out_wdata[p];
                 3'b001: x <= osr_data;
                 3'b010: y <= osr_data;
                 3'b100:
                   for (p = 0; p < 8; p = p + 1)
-                    if (p >= out_base32 && p - out_base32 < out_count32)
-                      pin_oe_reg[p] <= osr_data[p - out_base32];
+                    if (out_wmask[p]) pin_oe_reg[p] <= out_wdata[p];
                 3'b110: ; // TODO
                 3'b111: begin
                   instr_cpy <= osr_data[15:0]; 
@@ -687,8 +675,7 @@ module pio_sm #(
               case (instr_data[7:5])
                 3'b000:
                   for (p = 0; p < 8; p = p + 1)
-                    if (p >= out_base32 && p - out_base32 < out_count32)
-                      pin_out_reg[p] <= mov_val[p - out_base32];
+                    if (out_wmask[p]) pin_out_reg[p] <= out_wdata[p];
                 3'b001: x <= mov_val;
                 3'b010: y <= mov_val;
                 3'b100: begin
@@ -708,14 +695,12 @@ module pio_sm #(
         //   value bit i = instr_data[13 - sideset_count + i]   (i = 0 .. sideset_count-side_en-1)
         //   uart_tx (count 2, opt): i = 0 only -> pin sideset_base <= instr_data[11]
         if ((sideset_count != 0) && (!side_en || instr_data[12])) begin
-            // Base and width are runtime values, so walk all 8 pins one bit at a
-            // time (a variable single-bit index is legal; a variable [hi:lo] is not)
             for (p = 0; p < 8; p = p + 1) begin
-                if (p >= ss_base && p - ss_base < ss_npins) begin
+                if (ss_wmask[p]) begin
                     if (side_pindir)
-                        pin_oe_reg[p]  <= instr_data[ss_lsb + p - ss_base];
+                        pin_oe_reg[p]  <= ss_wdata[p];
                     else
-                        pin_out_reg[p] <= instr_data[ss_lsb + p - ss_base];
+                        pin_out_reg[p] <= ss_wdata[p];
                 end
             end
         end
@@ -740,6 +725,7 @@ module pio_sm #(
                    isr, isr_shift_count,
                    clkdiv_frac,
                    push_thresh, in_shift_right, autopush,
+                   pins_rot[63:32], out_src[31:13], ss_vals[15:8],
                    // reserved / unsupported register bits
                    clkdiv[7:0], execctrl[31], execctrl[23:17], execctrl[6:0], shiftctrl[31:30],
                    shiftctrl[15:0], 1'b0};

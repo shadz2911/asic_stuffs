@@ -23,6 +23,7 @@ ADDR_FSTAT = 0x21
 ADDR_SM1_RXF = 0x41
 ADDR_SM1_CLKDIV = 0x42
 ADDR_SM1_EXECCTRL = 0x43
+ADDR_SM1_RANDSEED = 0x47
 ADDR_SM1_SHIFTCTRL = 0x44
 ADDR_SM1_PINCTRL = 0x45
 ADDR_SM1_START_PC = 0x46
@@ -177,7 +178,7 @@ async def test_read_speed(dut, half_period):
 
     host.half_period = half_period
     assert await host.read(ADDR_CTRL) == CTRL_SM1_ENABLE
-    assert await host.read(ADDR_SM1_CLKDIV) == 1 << 16
+    assert await host.read(ADDR_SM1_RANDSEED) == 0x2545_F491 ^ 1  # config registers are write-only
     assert await host.read(ADDR_SM1_RXF) == 0x48 << 24
     assert await host.read(ADDR_SM1_RXF, count=3) == [0x69 << 24, 0x21 << 24, 0xA5 << 24]
     assert await host.read(ADDR_FSTAT) == FSTAT_ALL_EMPTY

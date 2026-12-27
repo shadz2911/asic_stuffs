@@ -162,26 +162,42 @@ async def test_forced_instruction_on_sm2_and_sm3(dut):
     assert [await host.read(regs(sm) + RXF) for sm in (2, 3)] == [21, 22]
 
 
+IN_TIME = 0x4080  # in time, 32 (IN source 100)
+AUTOPUSH = 1 << 16  # SHIFTCTRL, push threshold 0 = 32
+
+
 @cocotb.test()
-async def test_sm2_and_sm3_config_registers(dut):
+async def test_each_sm_decodes_its_own_config_registers(dut):
+    """Config registers are write-only, so each is checked by what it does.
+
+    SM s starts at its own START_PC (s + 1) and wraps there (EXECCTRL), where it
+    autopushes the timestamp (SHIFTCTRL) once every s + 2 clocks (CLKDIV). Every
+    address before START_PC jumps to itself, so starting at 0 would push nothing.
+    While disabled, pins 2s and 2s + 1 show its PINS_INIT and PINDIRS_INIT.
+    """
     host = await start(dut)
-    widths = {CLKDIV: 32, EXECCTRL: 32, SHIFTCTRL: 32, PINCTRL: 32, START_PC: 5, PINS_INIT: 8, PINDIRS_INIT: 8}
-
-    def value(sm, offset):
-        return (0x1357_9BDF * (sm + 1) + offset) & 0xFFFF_FFFF
-
     for sm in range(4):
-        for offset in widths:
-            await host.write(regs(sm) + offset, value(sm, offset))
+        pc = sm + 1
+        await load(host, list(range(pc)) + [IN_TIME], only(sm))
+        await host.write(regs(sm) + START_PC, pc)
+        await host.write(regs(sm) + EXECCTRL, (pc << 12) | (pc << 7))
+        await host.write(regs(sm) + SHIFTCTRL, AUTOPUSH)
+        await host.write(regs(sm) + CLKDIV, (sm + 2) << 16)
+        await host.write(regs(sm) + PINDIRS_INIT, 0b11 << (2 * sm))
+        await host.write(regs(sm) + PINS_INIT, 0b01 << (2 * sm))
+    await ClockCycles(dut.clk, 3)
+    assert dut.uio_oe.value.to_unsigned() == 0xFF
+    assert dut.uio_out.value.to_unsigned() == 0b0101_0101
     for sm in range(4):
-        for offset, width in widths.items():
-            want = value(sm, offset) & ((1 << width) - 1)
-            got = await host.read(regs(sm) + offset)
-            assert got == want, f"SM{sm} offset {offset:#x}: {got:#x}, wanted {want:#x}"
-    for sm in (2, 3):  # plain SMs have no helper registers
-        for offset in (HELPERCTRL, CRC_WIDTH, CRC_POLY):
-            await host.write(regs(sm) + offset, 0xFFFF_FFFF)
-            assert await host.read(regs(sm) + offset) == 0
+        for offset in (CLKDIV, EXECCTRL, SHIFTCTRL, PINCTRL, START_PC, PINS_INIT, PINDIRS_INIT,
+                       HELPERCTRL, CRC_WIDTH, CRC_POLY):
+            assert await host.read(regs(sm) + offset) == 0, f"SM{sm} offset {offset:#x} should read 0"
+    await host.write(ADDR_CTRL, ALL)
+    await ClockCycles(dut.clk, 40)
+    for sm in range(4):
+        first = await host.read(regs(sm) + RXF)
+        second = await host.read(regs(sm) + RXF)
+        assert second - first == sm + 2, f"SM{sm}: timestamps {first}, {second}"
 
 
 @cocotb.test()

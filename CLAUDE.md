@@ -24,7 +24,7 @@ make -B GATES=yes                                    # gate-level; needs PDK_ROO
 
 - `PYTHONPATH=` clears a ROS path on the main dev machine that otherwise injects a pytest plugin and prints a misleading traceback.
 - `COCOTB_TEST_FILTER` passes through a shell, so parentheses and pipes in the regex break the command. It searches the whole name, module included (`test_spi.test_...`).
-- The full suite (261 tests in 21 modules, listed in `COCOTB_TEST_MODULES`) takes 10 to 20 minutes. To run one module, pass it as a make argument (`make -B COCOTB_TEST_MODULES=test_can`), because an environment variable doesn't override the Makefile. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
+- The full suite (260 tests in 21 modules, listed in `COCOTB_TEST_MODULES`) takes 10 to 20 minutes. To run one module, pass it as a make argument (`make -B COCOTB_TEST_MODULES=test_can`), because an environment variable doesn't override the Makefile. `test_usb_host.test_attach_and_bus_reset` simulates a real 10 ms reset and is the slowest test.
 - `python3 scripts/check_tests_catch_bugs.py` (venv active, from anywhere) adds known bugs to temporary copies of the repo and reports any the tests miss. Add a bug to its list when adding a feature. An entry can carry a fifth field, its own `COCOTB_TEST_FILTER`, so that it only runs the tests that should catch it. A full run takes about an hour. Don't edit `src/` while it runs, because it copies the repo when each bug starts.
 - `test/test_bit_stuffing.py` with `tb_bit_stuffing.v` and `Makefile.helpers` is a separate unit bench for the stuffer, unstuffer and bit counter: `PYTHONPATH= make -B -f Makefile.helpers`.
 - Failing tests made local `make` runs exit non-zero, but the template's CI comment says not to rely on that, so CI also runs `grep failure results.xml`. Read the `TESTS=` summary.
@@ -98,13 +98,13 @@ The MCU controls everything over SPI mode 0, MSB first. `src/host_regs.v` is the
   - `TRIGGER` `0x25`: a mask of IRQ flags; `uo_out[0]` is high while any masked flag is set, one clock after it
   - `TIME` `0x26`: the shared timestamp. It counts every `clk` (not `clkdiv` ticks) and a write zeroes it. Programs read it with `in` source `100`, which is reserved on the RP2040
   - `LINK` `0x27`: two fixed pairs, so a man in the middle can forward both ways. `[0]`: SM1's RX FIFO feeds SM2's TX FIFO; `[1]`: SM3's RX FIFO feeds SM0's. (The GDS run with any-to-any links and broadcast stalled in detailed routing with 154k violations; links were the main new cross-chip wiring, so they were cut down to these two buses.) A word moves when the source isn't empty and the destination has room. One word per clock, safe to change while running. While linked, host writes to that TX FIFO are dropped and set TXOVER, and host reads of that RX FIFO return 0, don't pop, and set RXUNDER
-- **Per-SM block** at `0x30` / `0x40` / `0x50` / `0x60`, by offset:
+- **Per-SM block** at `0x30` / `0x40` / `0x50` / `0x60`, by offset. Only `RXF` and `RANDSEED` can be read; the config registers are write-only and read as 0, because their read mux was about 4% of the chip (Yosys, 2026-12-25):
   - `0` `TXF`, `1` `RXF`
   - `2` `CLKDIV`, `3` `EXECCTRL`, `4` `SHIFTCTRL`, `5` `PINCTRL`
   - `6` `START_PC`, `7` `RANDSEED`: this SM's xorshift32 state. Programs read it with `in` source `101` (reserved on the RP2040), which takes the low n bits and steps it once; a stalled IN doesn't step it. A write sets it, and 0 becomes `0x2545F491 ^ SM number`, the reset value. A read returns the value the next IN gets
   - `8` `PINS_INIT`, `9` `PINDIRS_INIT`
   - `A` `INSTR` (a forced instruction; it runs only while the SM is enabled)
-  - `B` `HELPERCTRL`, `C` `CRC_WIDTH`, `D` `CRC_POLY` (SM0 and SM1 only; they read as 0 on SM2 and SM3)
+  - `B` `HELPERCTRL`, `C` `CRC_WIDTH`, `D` `CRC_POLY` (SM0 and SM1 only)
 - `0x70`-`0x7F` are free.
 - **FSTAT bits**, the RP2040 layout (SM0 is the lowest bit of each field): RX full `[3:0]`, RX empty `[11:8]`, TX full `[19:16]`, TX empty `[27:24]`.
 - **Startup:** SMs reset disabled. A disabled SM holds `pc` at `start_pc` and its pins at `PINS_INIT`, which resets to all high so UART lines idle correctly. Write config only while disabled.
@@ -118,7 +118,8 @@ The header comment states the execution rule. An instruction is issued on a `clk
 - **Stalls:** a stalled instruction changes nothing and starts no delay. Each `stall` term must be qualified by its own opcode, because bits `[7:5]` mean different things per instruction.
 - **Side-set exception:** side-set applies on every issue, even when stalled. It comes after the `if (!stall)` block because the last non-blocking write wins, and side-set must beat OUT and SET on a shared pin.
 - **Combinational vs clocked:** decisions needed in the same cycle (`jmp_taken`, `next_pc`, `stall`, `tx_pop`, `rx_push`) are combinational. State changes are in the clocked block, inside `if (!stall)`.
-- **Runtime config:** `clkdiv`, `execctrl`, `shiftctrl` and `pinctrl` use the RP2040 `SMx_*` bit layout and are sliced into named wires at the top of the module. They are runtime signals, so don't use them as widths, part-select bounds or `generate` conditions. Variable-width pin writes loop over the 8 pins; variable bit extraction uses masks and shifts.
+- **Runtime config:** `clkdiv`, `execctrl`, `shiftctrl` and `pinctrl` use the RP2040 `SMx_*` bit layout and are sliced into named wires at the top of the module. They are runtime signals, so don't use them as widths, part-select bounds or `generate` conditions. Pin writes use a window per instruction type (SET, OUT/MOV, side-set): a data vector and a mask, each shifted up by the base pin once, then a per-pin loop that checks one mask bit (so a side-set still overrides only its own pins). Avoid per-pin `integer` arithmetic: it synthesizes to 32-bit adders and wide muxes.
+- **One shifter:** IN and OUT share a 64-bit right shifter (`sh`); left shifts are bit reverses of right shifts. The comment above it lists what each of the four cases feeds in and takes out.
 - **Encodings that are easy to miss:** a threshold or OUT/IN bit count of 0 means 32. Shifting 32 bits by 32 gives 0, so `n = 32` needs special-casing. Only 8 real pins exist. Pins 8 to 13 are the helper pins when `HELPERCTRL[0]` is set, and pin indexes above that read as 0.
 - **Autopull:** the refill happens only when an OUT runs (`ap_needed`), not in the background as on the RP2040. `tx_pop` must include `!stall`: without it, an OUT that stalls on a stuffed bit and needs a new word loses that word.
 - **MOV:** a MOV to OSR or ISR resets that register's shift count. MOV STATUS uses `EXECCTRL[4:0]`.
